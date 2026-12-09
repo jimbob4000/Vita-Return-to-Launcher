@@ -1,0 +1,77 @@
+name: Bug report
+description: Something isn't working as expected
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting! The plugin's log shows exactly what it saw and did, so please attach it: most problems can't be worked out without it.
+
+        **Getting the files off your Vita:** use VitaShell's FTP (press SELECT) or USB mode, then drag the `.txt` files into the boxes below.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: What did you expect, and what happened instead?
+      placeholder: I closed a game started from RetroFlow, but LiveArea stayed open instead of RetroFlow reopening.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Which launcher, which game, and how you closed it (for example, holding PS and choosing Close, or the game's own quit option).
+      placeholder: |
+        1. Open RetroFlow
+        2. Start a PSP game
+        3. Close it from LiveArea
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Shown at the top right of the Return to Launcher app, or on the first line of the log.
+      placeholder: 1.0.0
+    validations:
+      required: true
+  - type: input
+    id: firmware
+    attributes:
+      label: Firmware
+      placeholder: "3.65"
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Plugin log
+      description: |
+        Attach `ux0:data/ReturnToLauncher/log.txt`. If the problem happened before your last restart, attach `log.old.txt` from the same folder too.
+        You can also view the log in the app under **View plugin log**.
+    validations:
+      required: true
+  - type: textarea
+    id: settings
+    attributes:
+      label: Plugin settings
+      description: Attach or paste `ux0:data/ReturnToLauncher/config.txt`.
+      render: text
+  - type: textarea
+    id: tai
+    attributes:
+      label: tai config (*main section)
+      description: |
+        Paste the `*main` section of `ur0:tai/config.txt` (or `ux0:tai/config.txt` if you use that one). It shows other plugins that might conflict.
+      render: text
+      placeholder: |
+        *main
+        ur0:tai/henkaku.suprx
+        ur0:tai/return-to-launcher.suprx
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: I don't have another plugin that reopens a launcher after a game (such as vita-auto-launcher or VitaDeck's vdreturn) installed. See [Need to know](https://github.com/jimbob4000/Vita-Return-to-Launcher#need-to-know).
+          required: true

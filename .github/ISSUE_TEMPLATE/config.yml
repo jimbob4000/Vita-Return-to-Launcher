@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Read the README first
+    url: https://github.com/jimbob4000/Vita-Return-to-Launcher#readme
+    about: Install steps, settings, and known limits (the launcher is restarted, not resumed).
