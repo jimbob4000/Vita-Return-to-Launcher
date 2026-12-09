@@ -87,7 +87,7 @@ The plugin and the app share one version, set in the `VERSION` file (`MAJOR.MINO
 Needs [VitaSDK](https://vitasdk.org) with `$VITASDK` set.
 
 ```
-./release.sh                  # tests, then dist/: the VPK, the plugin, config.sample.txt, licences, SHA1SUMS.txt
+./release.sh                  # tests, then dist/: the VPK, the plugin, config.sample.txt, licences
 make -C plugin                # the plugin only: plugin/build/return-to-launcher.suprx
 companion/build.sh            # the app: companion/build-vita/ReturnToLauncher.vpk
 make -C plugin/test           # plugin replay tests (macOS or Linux)
