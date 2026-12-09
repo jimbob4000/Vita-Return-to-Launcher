@@ -601,8 +601,14 @@ static const char *autoboot_name(const char *match) {
   if (!strcmp(match, "pocketshelf_boot"))
     return "Pocket Shelf";
   if (!strcmp(match, "vdreturn"))
-    return "VitaDeck";
+    return "VitaDeck's vdreturn";
   return "vita-auto-launcher";
+}
+
+/* 1 if that plugin also reopens a launcher after a game, not only at
+ * start-up: two plugins opening a launcher at once can freeze LiveArea. */
+static int autoboot_returns(const char *match) {
+  return !strcmp(match, "vdreturn") || !strcmp(match, "auto-launcher") || !strcmp(match, "autolauncher");
 }
 
 static int pick_sel, pick_top, pick_multi;
@@ -1135,7 +1141,12 @@ static void draw_main(void) {
     text(34, y, C_YELLOW, SMALL_S, fit("The plugin is also listed outside *main in the tai config.", SMALL_S, W - 60));
     y += 28;
   }
-  if (saved.autoboot[0] && st.other_autoboot) {
+  if (st.other_autoboot && autoboot_returns(st.other_autoboot)) {
+    snprintf(s, sizeof(s), "%s also reopens launchers: remove its line from the tai config.",
+             autoboot_name(st.other_autoboot));
+    text(34, y, C_YELLOW, SMALL_S, fit(s, SMALL_S, W - 60));
+    y += 28;
+  } else if (saved.autoboot[0] && st.other_autoboot) {
     snprintf(s, sizeof(s), "Open at startup is off while %s is installed.", autoboot_name(st.other_autoboot));
     text(34, y, C_YELLOW, SMALL_S, fit(s, SMALL_S, W - 60));
     y += 28;

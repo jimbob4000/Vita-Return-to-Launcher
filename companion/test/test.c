@@ -135,6 +135,8 @@ static void tai_tests(void) {
 
   check("other autoboot: AutoBoot found", tai_other_autoboot("*main\nur0:tai/AutoBoot.suprx\n", 28) != NULL);
   check("other autoboot: commented out -> none", tai_other_autoboot("*main\n# ur0:tai/autoboot.suprx\n", 30) == NULL);
+  check("other autoboot: vita-auto-launcher's file name",
+        tai_other_autoboot("*main\nur0:tai/VitaAutoLauncher.suprx\n", 37) != NULL);
   check("other autoboot: ours is not one", tai_other_autoboot("*main\nur0:tai/return-to-launcher.suprx\n", 39) == NULL);
 
   char path[64];

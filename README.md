@@ -27,6 +27,7 @@ Requires HENkaku/taiHEN. Tested on firmware 3.65.
 
 - **It isn't a LiveArea replacement.** The Vita's LiveArea and home screen work as normal; the plugin only opens your launcher again after a game you started from it closes.
 - **The launcher is restarted, not resumed.** Launchers close themselves to start a game, so there's nothing to go back to: the launcher starts again from the beginning, as if you'd opened it from its bubble. Anything it remembers, such as the last game you picked, depends on the launcher.
+- **Use one launcher plugin at a time.** Remove other plugins that reopen a launcher after a game, such as [vita-auto-launcher](https://github.com/rnikoopour/vita-auto-launcher), Pocket Shelf's return plugin or VitaDeck's vdreturn: two plugins opening a launcher at once can freeze LiveArea. Start-up-only plugins like AutoBoot are fine; Open at startup turns itself off while one is installed.
 - **AI notice:** The app and plugin were written by Claude (Anthropic) and tested on a real PS Vita.
 
 ## Install with the app (recommended)
