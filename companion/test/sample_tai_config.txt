@@ -1,0 +1,42 @@
+# Sample taiHEN config for the tests (made up, laid out like a real one)
+*KERNEL
+ur0:tai/0syscall6.skprx
+ur0:tai/nonpdrm.skprx
+ur0:tai/repatch_ex.skprx
+#ur0:tai/udcd_uvc.skprx
+ur0:tai/kubridge.skprx
+ux0:app/PSPEMUCFW/sce_module/adrenaline_kernel.skprx
+ur0:tai/nopsmdrm.skprx
+
+*NPXS10015
+ur0:tai/henkaku.suprx
+# This file is used as an alternative if ux0:tai/config.txt is not found.
+# For users plugins, you must refresh taiHEN from HENkaku Settings for
+# changes to take place.
+# For kernel plugins, you must reboot for changes to take place.
+
+# henkaku.skprx is hard-coded to load and is not listed here
+#ur0:tai/repatch.skprx
+
+*ALL
+#ur0:tai/example_user.suprx
+
+*main
+ur0:tai/nolockscreen.suprx
+ur0:tai/notrpdrm.suprx
+ur0:tai/henkaku.suprx
+ur0:tai/shellbat.suprx
+# ReturnToLauncher; off switch: ux0:data/ReturnToLauncher/off
+ur0:tai/return-to-launcher.suprx
+# disabled: an old plugin kept for later
+#ur0:tai/pngshot.suprx
+# ur0:tai/ftpeverywhere.suprx
+# main is a special titleid for SceShell
+# this is for modifying the version string
+*NPXS10016
+# this is for modifying the version string in settings widget
+ur0:tai/henkaku.suprx
+
+# Optional QoL plugins
+# shows battery percentage near the gauge
+# ur0:tai/vitabright.skprx
