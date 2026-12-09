@@ -1,0 +1,27 @@
+# macOS
+.DS_Store
+
+# Build output
+build/
+build-vita/
+*.elf
+*.velf
+*.suprx
+*.vpk
+*.o
+plugin/test/sim
+companion/test/test
+*.dSYM/
+
+# Personal Vita data: test logs, copies of the real tai config, own config.txt
+logs/
+install/
+plugin/test-config/
+
+# Development only: the log-only probe plugin, helper tools, design mockups
+probe/
+tools/
+companion/mockups/
+
+# Release output (release.sh)
+dist/

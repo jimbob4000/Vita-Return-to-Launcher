@@ -1,0 +1,72 @@
+# ReturnToLauncher plugin
+
+A taiHEN user plugin for SceShell (`*main`). When you close a game that a launcher started, it opens that launcher again. Launchers need no changes. Games started from LiveArea are left alone, and it never starts anything you didn't ask for. It hooks nothing: it only reads which app is in front and whether the game's process is still alive.
+
+Its version comes from the `VERSION` file at the top of the repo (shared with the app); it is in the log's first line and in `plugin.ver`.
+
+## How it decides (measured on hardware)
+
+- **A launch:** a title listed in `launchers=` ends its own process *while it is in front*, and a game appears within 8 s. That is what a launcher does when it starts a game and exits. Leaving the launcher with PS and then starting a game from LiveArea doesn't count, because then the launcher is closed while suspended. With `input_cancels=1`, a new touch or button press on LiveArea between the launcher exiting and the game appearing also means the game is yours, not the launcher's (so quitting a launcher and then starting a game from LiveArea doesn't count either).
+- **The return:** once every process of that launch has closed and nothing else has appeared for `return_delay_ms` (default 1 s), the launcher opens. If the game ended by itself (in front, or within 1.5 s of leaving it: a quit, a crash or a restart) the wait is at least 1.5 s, so RetroArch's restart at launch is never taken as a close.
+- **Never** after:
+  - a game started from LiveArea;
+  - another game started from LiveArea after closing ours;
+  - the launcher being opened again first;
+  - the skip button (default D-pad Up) held on LiveArea within 5 s before the close or during the wait;
+  - with `input_cancels=1`, any new touch or button press on LiveArea during the wait.
+  Presses inside a game never count, and input in the first 0.4 s after a close is ignored (the finger or button that closed it).
+- **Restarts count as the same launch.** If a process dies in front or within 1.5 s of leaving it, and *the same title* starts again, the plugin keeps following it. RetroArch's first process dies 0.6 s after starting, then a second one appears. A *different* title counts only if the previous one died while in front, because a fast page-corner close can also happen within 1.5 s.
+- **Opening the launcher:** one request (flags 0x20000), repeated only while the call returns an error (5 s at most). Never a second request once one was accepted.
+- **Suspended is not closed.** The app list drops a suspended game, so the plugin checks the game's *process*, which stays alive while suspended.
+- **Crashes:** a crash ends the process like a close does, so the launcher opens.
+- **Known limits:**
+  - Touch is read from the front panel only.
+  - With `input_cancels=0`, quitting a launcher and starting a game from LiveArea within 8 s looks like a launch.
+
+Tested on hardware (firmware 3.65): Vita games, RetroArch, Adrenaline (via RETROLNCR), skip button, LiveArea games, fast close then another game.
+
+## Settings: `ux0:data/ReturnToLauncher/config.txt`
+
+If there is no config.txt, the plugin writes one: a short guide to each setting at the top, the settings with their defaults below (`config.sample.txt` is the same text). The defaults have no launchers and no autoboot, so it does nothing until you add one. The file is re-read every 30 s while no game is being watched; `autoboot` needs a reboot.
+
+| Option | Default | What it does |
+|---|---|---|
+| `enabled` | `1` | `0` turns the plugin off |
+| `launchers` | empty | Launchers to return to: up to 32 title IDs, comma separated. More `launchers=` lines add to the list |
+| `autoboot` | empty | A title to open once at console start, the way AutoBoot does it: as soon as NPXS10079 appears in the app list (about 10–11 s after boot), one open request, repeated only while it returns an error (5 s at most). No autoboot if NPXS10079 hasn't appeared within 60 s, if the skip button is held from boot until then, or if another autoboot plugin is in the tai config (AutoBoot, Pocket Shelf, vita-auto-launcher, VitaDeck) |
+| `skip_button` | `UP` | `UP DOWN LEFT RIGHT L R SELECT START TRIANGLE CIRCLE CROSS SQUARE NONE` |
+| `input_cancels` | `1` | `1`: a new touch or press on LiveArea cancels a return, and marks a game started after a launcher quit as yours. `0`: only the skip button counts |
+| `return_delay_ms` | `1000` | Wait after a game is closed from LiveArea (0–30000). At least 1500 when the game ended by itself |
+| `skip_lookback_ms` | `5000` | How long before the close the skip button still counts |
+| `launch_window_ms` | `8000` | A game must appear this soon after the launcher exits (maximum 15000) |
+
+`skip_lookback_ms` and `launch_window_ms` are not in the written file: they keep their defaults unless you add them by hand.
+
+Example: `launchers=RETROFLOW,HXLC00001`
+
+## Other files (`ux0:data/ReturnToLauncher/`)
+
+| File | What it is |
+|---|---|
+| `log.txt`, `log.old.txt` | This boot's and the previous boot's decisions, 64 KB max |
+| `plugin.ver` | The running version, so a launcher can show "plugin installed" |
+| `off` | If present at boot, the plugin does nothing at all |
+
+## Install
+
+With the app, or by hand: see the [README](../README.md) at the top of the repo.
+
+**Recovery:** create `ux0:data/ReturnToLauncher/off` and reboot; or hold **L** while powering on (taiHEN skips all plugins), then remove the line.
+
+**Start-up rule:** `module_start` only does read-only checks and creates the thread. Nothing happens for 5 s; until 20 s there are only reads (buttons, touch, the app list, `config.txt`), and log lines wait in memory. All file writes start after that. File writes during `module_start` made vita-agent's loader fail on every boot (probe-1 and probe-2).
+
+## Build and test
+
+```
+make            # build/return-to-launcher.suprx, version from ../VERSION (needs $VITASDK/bin on PATH)
+make -C test    # replays the recorded timelines, config parsing and autoboot on the Mac (82 checks)
+```
+
+## Credits
+
+Hardware findings from Pocket Shelf's return plugin (fthdgn, MIT) and VitaDeck's vdreturn (LuckyISlevin, MIT): launch flags, verify-and-retry, boot timing. Autoboot follows the method of Rinnegatamante's AutoBoot (NPXS10079 as the "shell is up" signal, flags 0xFFFFF). No code was copied. Licence: MIT.
