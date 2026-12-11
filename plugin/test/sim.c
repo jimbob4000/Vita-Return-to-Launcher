@@ -32,7 +32,10 @@ static int verbose;
 static const char *config_text;   /* ux0:data/ReturnToLauncher/config.txt */
 static const char *tai_text;      /* ur0:tai/config.txt */
 
+static void proc_set(int pid, const char *name, int alive);
+static void proc_created(void);
 static void proc_set(int pid, const char *name, int alive) {
+  if (alive) proc_created();
   for (int i = 0; i < NP; i++)
     if (procs[i].pid == pid || procs[i].pid == 0) {
       procs[i].pid = pid;
@@ -96,8 +99,15 @@ int sceAppMgrGetRunningAppIdListForShell(SceInt32 *ids, int count) {
   return 1;
 }
 SceUID sceAppMgrGetProcessIdByAppIdForShell(SceInt32 id) { return id - 0x1000; }
+static int stall_pid, stall_ms; /* a check of this (dead) pid stalls once, as on hardware */
 int sceAppMgrGetNameById(SceUID pid, char *name) {
   T += 1; /* each system call takes time, as on hardware (caught the 1.0 delay bug) */
+  if (stall_ms && pid == stall_pid) {
+    int alive = 0;
+    for (int i = 0; i < NP; i++)
+      if (procs[i].pid == pid && procs[i].alive) alive = 1;
+    if (!alive) { T += stall_ms; stall_ms = 0; }
+  }
   for (int i = 0; i < NP; i++)
     if (procs[i].pid == pid && procs[i].alive) { strcpy(name, procs[i].name); return 0; }
   return 0x80802002;
@@ -106,6 +116,17 @@ int sceAppMgrGetIdByName(SceUID *pid, const char *name) {
   for (int i = 0; i < NP; i++)
     if (procs[i].alive && !strcmp(procs[i].name, name)) { *pid = procs[i].pid; return 0; }
   return 0x80802012;
+}
+static void die(int pid);
+static int destroy_calls, destroyed_pid;
+int sceAppMgrDestroyAppByAppId(SceInt32 appid) {
+  destroy_calls++; destroyed_pid = appid - 0x1000; die(destroyed_pid); return 0;
+}
+int sceAppMgrDestroyAppByName(const char *name) {
+  destroy_calls++;
+  for (int i = 0; i < NP; i++)
+    if (procs[i].alive && !strcmp(procs[i].name, name)) { destroyed_pid = procs[i].pid; die(procs[i].pid); return 0; }
+  return -1;
 }
 int sceAppMgrLaunchAppByUri(int flags, const char *uri) {
   launch_calls++;
@@ -118,6 +139,8 @@ int sceAppMgrLaunchAppByUri(int flags, const char *uri) {
   launches++;
   snprintf(launched, 16, "%s", strstr(uri, "titleid=") + 8);
   if (verbose) printf("        LAUNCH %s at %.1f s\n", launched, T / 1000.0);
+  for (int i = 0; i < NP; i++) /* already running (suspended): it comes back */
+    if (procs[i].alive && !strcmp(procs[i].name, launched)) { front(launched, procs[i].pid); return 0; }
   if (!launch_no_start)
     proc_set(900 + launches, launched, 1); /* the title comes up at once in this fake */
   return 0;
@@ -147,6 +170,84 @@ int sceTouchPeek(SceUInt32 port, SceTouchData *d, SceUInt32 n) {
   d->reportNum = TOUCH;
   return 1;
 }
+/* the optional hide-livearea kernel plugin */
+/* Not installed = its weak imports are unresolved: on hardware calling one
+ * crashed SceShell, so here every such call is counted and must stay 0. */
+static int hide_installed, hide_on, hide_end, hide_shows, hide_stops;
+static int hide_bad_calls;
+static int hide_kver = 0x0102;         /* installed kernel plugin's version */
+static int hide_fired, hide_created;   /* 1.2: watch fired; ms+1 of the first new process */
+static uint64_t hide_fired_at;
+static void proc_created(void) { if (hide_fired && !hide_created) hide_created = (int)(T - hide_fired_at) + 1; }
+static int hide_watch_pid, hide_kernel_starts, hide_kernel_last;
+static unsigned hide_watch_ms;
+static unsigned hide_last_ms;
+SceUID _vshKernelSearchModuleByName(const char *name, const void *buf) {
+  (void)buf;
+  return hide_installed && !strcmp(name, "RtlHideLiveArea") ? 0x10005 : (int)0x8002D082;
+}
+int rtlHideInit(void) { if (!hide_installed) { hide_bad_calls++; return -1; } return hide_kver; }
+int rtlHideWatch(int pid, unsigned int ms) {
+  if (!hide_installed || hide_kver < 0x0101) { hide_bad_calls++; return -1; }
+  hide_watch_pid = pid; hide_watch_ms = ms;
+  if (pid > 0) { hide_fired = 0; hide_created = 0; }
+  return 0;
+}
+static int launch_req_fake;
+int rtlHideLaunched(void) {
+  if (!hide_installed || hide_kver < 0x010B) { hide_bad_calls++; return -1; }
+  return launch_req_fake;
+}
+int rtlHideCreated(void) {
+  if (!hide_installed || hide_kver < 0x0102) { hide_bad_calls++; return -1; }
+  return hide_fired ? hide_created : -1;
+}
+int rtlHideShow(unsigned int ms, int pid) {
+  (void)pid;
+  if (!hide_installed) { hide_bad_calls++; return -1; }
+  hide_on = 1; hide_shows++; hide_last_ms = ms; return 0;
+}
+static int mute_on, mute_calls;
+static unsigned mute_ms;
+int rtlHideMute(unsigned int ms) {
+  if (!hide_installed || hide_kver < 0x0109) { hide_bad_calls++; return -1; }
+  mute_calls++; mute_ms = ms; mute_on = ms != 0; return 0;
+}
+int rtlHideStop(void) {
+  if (!hide_installed) { hide_bad_calls++; return -1; }
+  if (hide_on) hide_stops++; hide_on = 0; return 0;
+}
+int rtlHideState(void) {
+  if (!hide_installed) { hide_bad_calls++; return -1; }
+  if (hide_on) return RTL_HIDE_ON;
+  int e = hide_end; hide_end = 0; return e;
+}
+static void hide_ends(int why) { hide_on = 0; hide_end = why; }
+static int menu_armed, menu_arms, menu_next, menu_shows; /* 1.5: the PS menu */
+int rtlMenuArm(int pid) {
+  if (!hide_installed || hide_kver < 0x0105) { hide_bad_calls++; return -1; }
+  menu_armed = pid; menu_arms++; return 0;
+}
+static int menu_patches;
+int rtlMenuLayer(int which, int y, int rows, const void *px) {
+  (void)y; (void)rows; (void)px;
+  if (!hide_installed || hide_kver < 0x0107) { hide_bad_calls++; return -1; }
+  menu_patches += which == RTL_MENU_LAYER_BUILTIN; /* one a game's art */
+  return 0;
+}
+int rtlMenuInfo(int k) {
+  (void)k;
+  if (!hide_installed || hide_kver < 0x0108) { hide_bad_calls++; return -1; }
+  return 0;
+}
+int rtlMenuPoll(void) {
+  if (!hide_installed || hide_kver < 0x0105) { hide_bad_calls++; return -1; }
+  int c = menu_next | (menu_shows ? RTL_MENU_SHOWING : 0);
+  if (c & 0xFF) { if (c & 0xFF) hide_on = (c & 0xFF) == RTL_MENU_QUIT ? 1 : hide_on; menu_shows = 0; }
+  menu_next = 0;
+  return c;
+}
+
 SceUID sceKernelCreateThread(const char *n, SceKernelThreadEntry e, int p, SceSize s, SceUInt32 a, int c, const SceKernelThreadOptParam *o) {
   (void)n; (void)e; (void)p; (void)s; (void)a; (void)c; (void)o; return -1;
 }
@@ -168,6 +269,12 @@ static void reset_with(const char *conf) {
   config_text = conf;
   tai_text = NULL;
   config_load(verbose);
+  hide_on = hide_end = hide_shows = hide_stops = 0; hide_last_ms = 0;
+  hide_watch_pid = 0; hide_watch_ms = 0; hide_kernel_starts = 0; hide_kernel_last = 0;
+  hide_fired = 0; hide_created = 0; launch_req_fake = 0; nrequesters = 0;
+  menu_armed = menu_arms = menu_next = menu_shows = 0; destroy_calls = 0; destroyed_pid = 0; menu_patches = 0;
+  memset(&hide, 0, sizeof(hide));
+  hide_init();
 }
 /* the replayed hardware timelines were recorded with a 3 s wait */
 static void reset(void) { reset_with("launchers=RFCLAUDE1\nreturn_delay_ms=3000\n"); }
@@ -192,6 +299,10 @@ static void front(const char *name, int pid) {
 }
 static void die(int pid) {
   for (int i = 0; i < NP; i++) if (procs[i].pid == pid) procs[i].alive = 0;
+  if (hide_installed && hide_watch_pid && pid == hide_watch_pid) { /* the kernel's event */
+    hide_watch_pid = 0; hide_on = 1; hide_kernel_starts++; hide_kernel_last = pid;
+    hide_fired = 1; hide_created = 0; hide_fired_at = T;
+  }
   if (fr_pid == pid) front(NULL, 0);
 }
 /* the launcher (pid 10) starts `game` and exits; the game appears after gap */
@@ -257,6 +368,14 @@ int main(int argc, char **argv) {
   die(40); run(600); front("RETROVITA", 41); run(20000);
   front(NULL, 0); run(2400); die(41); run(6000);
   expect("RetroArch: A died in front, B restarts, closed -> opens once", 1, "RFCLAUDE1");
+
+  reset_with("launchers=RFCLAUDE1\nreturn_delay_ms=0\n"); /* RetroArch, 1.1.0 on hardware: check stalled 1.3 s */
+  launch_from("RFCLAUDE1", "RETROVITA", 40, 1400); run(400); front(NULL, 0); run(200);
+  stall_pid = 40; stall_ms = 1300; die(40); run(1300 + 700);
+  proc_set(41, "RETROVITA", 1); run(400); front("RETROVITA", 41); run(20000);
+  expect("RetroArch: the gone-check stalls 1.3 s, B 0.7 s after -> no launch", 0, NULL);
+  front(NULL, 0); run(5000); die(41); run(6000);
+  expect("  then closed from LiveArea -> opens once", 1, "RFCLAUDE1");
 
   reset();                                  /* Adrenaline bubble */
   launch_from("RFCLAUDE1", "RETROLNCR", 50, 2200); run(23000);
@@ -463,7 +582,9 @@ int main(int argc, char **argv) {
   early_writes = 0;
   /* boot: nothing in front until NPXS10079 shows at ~10.6 s for ~1 s */
 #define BOOT(conf, tai, buttons, npxs_at) do { \
-    reset_with(conf); tai_text = tai; ab.t0 = T; T += AB_FROM_MS; \
+    reset_with(conf); tai_text = tai; ab.t0 = T; \
+    sceClibMemset(&boot, 0, sizeof(boot)); mute_on = mute_calls = 0; mute_ms = 0; \
+    hide_shows = 0; hide_last_ms = 0; boot_quiet_start(); T += AB_FROM_MS; \
     BTN = buttons; \
     while (!ab.done && T - ab.t0 < 70000) { \
       if (npxs_at && T - ab.t0 >= (npxs_at) && T - ab.t0 < (npxs_at) + 1000) front("NPXS10079", 3); \
@@ -513,8 +634,300 @@ int main(int argc, char **argv) {
   BOOT("enabled=0\nautoboot=RFCLAUDE1\n", NULL, 0, 10600);
   expect("enabled=0 -> no autoboot", 0, NULL);
 
+  expect_int("  quiet boot: nothing asked of a missing kernel plugin", mute_calls + hide_shows, 0);
+
+  /* ---- quiet boot (kernel interface 1.9) */
+  hide_installed = 1; hide_kver = 0x0109; hide_bad_calls = 0;
+  reset_with("autoboot=RFCLAUDE1\n"); sceClibMemset(&boot, 0, sizeof(boot)); mute_on = 0;
+  boot_quiet_start();
+  expect_int("quiet boot: muted from the start", mute_on, 1);
+  expect_int("  for at most RTL_MUTE_MAX_MS", mute_ms, RTL_MUTE_MAX_MS);
+  BOOT("autoboot=RFCLAUDE1\n", NULL, 0, 10600);
+  expect("quiet boot: opens", 1, "RFCLAUDE1");
+  expect_int("  hidden at the open request", hide_shows, 1);
+  expect_int("  up to RTL_HIDE_MAX_MS", hide_last_ms, RTL_HIDE_MAX_MS);
+  expect_int("  the mute is left to the hide (not ended)", mute_calls, 1);
+  BOOT("autoboot=RFCLAUDE1\n", NULL, SCE_CTRL_UP, 10600);
+  expect("quiet boot, skip held -> nothing opened", 0, NULL);
+  expect_int("  sound back", mute_on, 0);
+  expect_int("  no hide", hide_shows, 0);
+  BOOT("autoboot=RFCLAUDE1\n", "*main\nur0:tai/AutoBoot.suprx\n", 0, 10600);
+  expect_int("quiet boot, another autoboot plugin -> sound back", mute_on, 0);
+  expect_int("  no hide", hide_shows, 0);
+  BOOT("autoboot=RFCLAUDE1\n", NULL, 0, 0);
+  expect_int("quiet boot, NPXS10079 never seen -> sound back", mute_on, 0);
+  BOOT("autoboot=\nlaunchers=RFCLAUDE1\n", NULL, 0, 10600);
+  expect_int("no autoboot title -> no mute, no hide", mute_calls + hide_shows, 0);
+  BOOT("autoboot=RFCLAUDE1\nhide_livearea=0\n", NULL, 0, 10600);
+  expect_int("hide_livearea=0 -> no mute, no hide", mute_calls + hide_shows, 0);
+  expect("  still opens", 1, "RFCLAUDE1");
+  hide_kver = 0x0108;
+  BOOT("autoboot=RFCLAUDE1\n", NULL, 0, 10600);
+  expect_int("kernel 1.8: no mute call", mute_calls, 0);
+  expect_int("  hidden at the open request", hide_shows, 1);
+  expect_int("quiet boot: no calls the kernel plugin refuses", hide_bad_calls, 0);
+  hide_installed = 0; hide_kver = 0x0102;
+
   expect_int("no file writes before the log is ready (start-up rule)", early_writes, 0);
   expect_int("  autoboot log lines kept in memory", g_pending_len > 0, 1);
+
+  /* ---- hide LiveArea (optional kernel plugin) */
+  hide_installed = 1;
+  reset(); s_close(0, 0, 0);
+  expect("hide: game closed -> opens", 1, "RFCLAUDE1");
+  expect_int("  hidden at the launch, the close and again at the open", hide_shows, 3);
+  expect_int("  open request hides for the full 10 s", hide_last_ms, RTL_HIDE_MAX_MS);
+  expect_int("  still hidden after the open (until the launcher draws)", hide_on, 1);
+
+  reset_with("launchers=RFCLAUDE1\nreturn_delay_ms=3000\nhide_livearea=0\n"); s_close(0, 0, 0);
+  expect("hide_livearea=0 -> opens", 1, "RFCLAUDE1");
+  expect_int("  nothing hidden", hide_shows, 0);
+
+  reset(); s_close(200, 1500, 0);
+  expect("hide: skip held while closing -> no open", 0, NULL);
+  expect_int("  only the launch was hidden, not the close", hide_shows, 1);
+
+  reset(); launch_from("RFCLAUDE1", "PCSE00053", 20, 5000); run(10000); front(NULL, 0); run(3000);
+  die(20); run(1000); hide_ends(RTL_HIDE_BY_PS); run(5000);
+  expect("hide: PS pressed while hidden, before the open -> no open", 0, NULL);
+
+  reset(); launch_from("RFCLAUDE1", "PCSE00053", 20, 5000); run(10000); front(NULL, 0); run(3000);
+  die(20); run(1000); TOUCH = 1; run(200); TOUCH = 0; run(5000);
+  expect("hide: touch while hidden -> no open", 0, NULL);
+  expect_int("  shown again", hide_on, 0);
+
+  reset_with("launchers=RFCLAUDE1\nreturn_delay_ms=3000\ninput_cancels=0\n");
+  launch_from("RFCLAUDE1", "PCSE00053", 20, 5000); run(10000); front(NULL, 0); run(3000);
+  die(20); run(1000); TOUCH = 1; run(200); TOUCH = 0;
+  expect_int("hide: input_cancels=0, touch while hidden -> shown again", hide_on, 0);
+  run(5000);
+  expect("  and still opens", 1, "RFCLAUDE1");
+
+  reset();
+  launch_from("RFCLAUDE1", "RETROVITA", 40, 1400); run(600);
+  die(40); run(600);
+  expect_int("hide: RetroArch closes in front -> hidden while waiting", hide_on, 1);
+  front("RETROVITA", 41); run(2000);
+  expect_int("  restarts -> shown again", hide_on, 0);
+  expect("  no open", 0, NULL);
+
+  /* 1.1: the kernel plugin hides the instant a watched process ends */
+  reset(); front("RFCLAUDE1", 10); run(2000);
+  expect_int("watch: launcher in front is watched", hide_watch_pid, 10);
+  die(10);
+  expect_int("  it exits (starting a game) -> hidden at once, before a poll", hide_on, 1);
+  run(1400); front("PCSE00053", 20); run(400);
+  expect_int("  the game appears -> still hidden (until it draws)", hide_on, 1);
+  expect_int("  the game is now watched", hide_watch_pid, 20);
+  run(10000); front(NULL, 0); run(2000); hide_on = 0;
+  die(20);
+  expect_int("  the game is closed -> hidden at once by the kernel", hide_kernel_last, 20);
+  run(5000);
+  expect("  and the launcher opens", 1, "RFCLAUDE1");
+
+  reset(); front("RFCLAUDE1", 10); run(2000); die(10); run(2800);
+  expect_int("1.2: launcher quits, no process -> still hidden at 2.8 s", hide_on, 1);
+  run(600);
+  expect_int("  shown again by 3.4 s", hide_on, 0);
+
+  reset(); front("RFCLAUDE1", 10); run(2000); die(10); run(2500);
+  proc_set(30, "PCSE00053", 1); run(400);              /* a process at 2.5 s */
+  expect_int("1.2: a process 2.5 s after (slower than GoldenEye) -> still hidden", hide_on, 1);
+
+  reset(); front("RFCLAUDE1", 10); run(2000); die(10); run(800);
+  proc_set(30, "PCSE00053", 1); run(4000);            /* AC III: process early, front late */
+  expect_int("1.2: a process starts 0.8 s after, game slow to front -> hidden at 4.8 s", hide_on, 1);
+  front("PCSE00053", 30); run(400);
+  expect_int("  game in front -> still hidden (until it draws)", hide_on, 1);
+
+  /* 1.11 kernel: the launch request decides, not the clock */
+  hide_kver = 0x010B; hide_bad_calls = 0;
+  reset(); front("RFCLAUDE1", 10); run(2000); launch_req_fake = 1; die(10); run(4000);
+  expect_int("1.11: launch request, no process yet at 4 s -> still hidden", hide_on, 1);
+  proc_set(30, "PCSE00053", 1); run(4700); front("PCSE00053", 30); run(400);
+  expect_int("  AC III in front 8.7 s after -> armed", st.state, ARMED);
+  reset(); front("RFCLAUDE1", 10); run(2000); launch_req_fake = 1; die(10); run(20000);
+  front("PCSE00053", 30); run(400);
+  expect_int("1.11: launch request, game in front after 20 s -> still armed", st.state, ARMED);
+  reset(); front("RFCLAUDE1", 10); run(2000); launch_req_fake = 1; die(10); run(20000);
+  BTN = SCE_CTRL_CROSS; run(400); BTN = 0; run(400); front("PCSE00053", 30); run(400);
+  expect_int("1.11: launch request, but a press on LiveArea first -> not armed", st.state, IDLE);
+  /* a launcher seen asking this boot that exits without asking has quit */
+  reset(); front("RFCLAUDE1", 10); run(2000); launch_req_fake = 1; die(10); run(1000);
+  front("PCSE00053", 30); run(3000); die(30); front(NULL, 0); run(8000);
+  front("RFCLAUDE1", 11); run(3000); launch_req_fake = 0; hide_on = 0; hide_stops = 0;
+  die(11); front(NULL, 0); run(400);
+  expect_int("1.11: known launcher exits without asking -> LiveArea at once", hide_on, 0);
+  proc_set(31, "PCSE00053", 1); front("PCSE00053", 31); run(400);
+  expect_int("  a game after that is not a launch", st.state, IDLE);
+  reset(); front("RFCLAUDE1", 10); run(2000); die(10); run(2800);
+  expect_int("1.11: unknown launcher, no request -> the 3 s rule (hidden at 2.8 s)", hide_on, 1);
+  run(600);
+  expect_int("  shown again by 3.4 s", hide_on, 0);
+  expect_int("1.11: no calls the kernel plugin refuses", hide_bad_calls, 0);
+  hide_kver = 0x0102;
+
+  /* LiveArea's close request (hooked): hide before the process dies */
+  reset(); launch_from("RFCLAUDE1", "PCSE00053", 20, 5000); run(10000); hide_on = 0;
+  front(NULL, 0); run(1000);
+  on_close_request(CLOSE_BY_PID, 20);
+  expect_int("close request for the game -> hidden at once, still alive", hide_on, 1);
+  run(400); die(20); run(5000);
+  expect("  and the launcher opens", 1, "RFCLAUDE1");
+
+  reset(); launch_from("RFCLAUDE1", "PCSE00053", 20, 5000); run(10000); hide_on = 0;
+  front(NULL, 0); run(1000);
+  on_close_request(CLOSE_BY_APPID_SHELL, 20 + 0x1000);
+  expect_int("close request by app id -> hidden at once", hide_on, 1);
+
+  reset(); launch_from("RFCLAUDE1", "PCSE00053", 20, 5000); run(10000); hide_on = 0;
+  front(NULL, 0); run(1000);
+  on_close_request(CLOSE_BY_PID, 77);
+  expect_int("close request for another app -> not hidden", hide_on, 0);
+
+  reset(); launch_from("RFCLAUDE1", "PCSE00053", 20, 5000); run(10000); hide_on = 0;
+  front(NULL, 0); run(1000); BTN = SCE_CTRL_UP; run(600);
+  on_close_request(CLOSE_BY_PID, 20);
+  expect_int("close request with skip held -> not hidden", hide_on, 0);
+  BTN = 0;
+
+  reset(); front("RFCLAUDE1", 10); run(2000);
+  on_close_request(CLOSE_BY_PID, 10);
+  expect_int("close request while idle -> not hidden", hide_on, 0);
+
+  hide_kver = 0x0101;
+  reset(); front("RFCLAUDE1", 10); run(2000); die(10); run(5000);
+  expect_int("kernel 1.1: launcher quits -> still hidden at 5 s", hide_on, 1);
+  run(1600);
+  expect_int("  shown again by 6.6 s", hide_on, 0);
+  hide_kver = 0x0102;
+  expect("  nothing opened", 0, NULL);
+
+  reset(); front("RFCLAUDE1", 10); run(2000); front(NULL, 0); run(400);
+  expect_int("watch: launcher suspended with PS -> not watched", hide_watch_pid, 0);
+  die(10); run(400);
+  expect_int("  then closed from LiveArea -> nothing hidden", hide_kernel_starts, 0);
+
+  reset(); launch_from("RFCLAUDE1", "PCSE00053", 20, 5000); run(10000); hide_on = 0;
+  front(NULL, 0); run(1000); BTN = SCE_CTRL_UP; run(600);
+  expect_int("watch: skip held on LiveArea -> the game isn't watched", hide_watch_pid, 0);
+  die(20); run(400); BTN = 0; run(5000);
+  expect_int("  closed -> not hidden", hide_on, 0);
+  expect("  stays on LiveArea", 0, NULL);
+
+  hide_kver = 0x0100;                       /* the 1.0 kernel plugin: no rtlHideWatch */
+  reset(); launch_from("RFCLAUDE1", "PCSE00053", 20, 5000);
+  expect_int("kernel plugin 1.0: launch still hidden (at the next poll)", hide_on, 1);
+  run(10000); front(NULL, 0); run(2000); die(20); run(5000);
+  expect("  returns", 1, "RFCLAUDE1");
+  hide_kver = 0x0101;
+
+  hide_installed = 0;
+  reset(); s_close(0, 0, 0);
+  on_close_request(CLOSE_BY_PID, 20); run(400);
+  expect("hide not installed -> opens as before", 1, "RFCLAUDE1");
+  expect_int("  nothing hidden", hide_shows, 0);
+  reset(); launch_from("RFCLAUDE1", "PCSE00053", 20, 5000); run(10000); front(NULL, 0); run(3000);
+  die(20); run(1000); TOUCH = 1; run(200); TOUCH = 0; run(5000);
+  reset_with("launchers=RFCLAUDE1\nenabled=0\n"); run(3000);
+
+  /* ---- 1.5: the PS menu (kernel plugin 0x0105) */
+  hide_installed = 1; hide_kver = 0x0105;
+  reset(); launch_from("RFCLAUDE1", "PCSE00053", 20, 3000); run(2000);
+  expect_int("PS menu: armed for the tracked game", menu_armed, 20);
+  front(NULL, 0); menu_shows = 1; run(1000);              /* PS: our menu over LiveArea */
+  menu_next = RTL_MENU_QUIT; run(400);
+  expect_int("  quit: the game is closed once, by its app id", destroy_calls * 100 + destroyed_pid, 120);
+  run(6000);
+  expect("  quit: then the launcher opens once", 1, "RFCLAUDE1");
+  expect_int("  quit: disarmed after", menu_armed, 0);
+
+  reset(); launch_from("RFCLAUDE1", "PCSE00053", 20, 3000); run(2000);
+  front(NULL, 0); menu_shows = 1; run(1000);
+  menu_next = RTL_MENU_RESUME; run(1000);
+  expect("PS menu: resume opens the same game (it comes back)", 1, "PCSE00053");
+  expect_int("  resume: still tracked and armed, nothing closed", menu_armed * 10 + destroy_calls, 200);
+  run(20000); front(NULL, 0); run(3000); die(20); run(6000);
+  expect("  resume: then closed from LiveArea -> launcher opens", 2, "RFCLAUDE1");
+
+  reset(); launch_from("RFCLAUDE1", "PCSE00053", 20, 3000); run(2000);
+  front(NULL, 0); menu_next = RTL_MENU_LIVEAREA; run(8000);
+  expect("PS menu: LiveArea chosen -> nothing opens while the game is suspended", 0, NULL);
+  expect_int("  LiveArea: still armed", menu_armed, 20);
+  die(20); run(6000);
+  expect("  LiveArea chosen, then closed from LiveArea -> stays on LiveArea", 0, NULL);
+  expect_int("  ... and no black screen for that close", hide_on, 0);
+  launch_from("RFCLAUDE1", "PCSE00053", 22, 3000); run(10000); front(NULL, 0); run(3000); die(22); run(6000);
+  expect("  the next game from the launcher returns as usual", 1, "RFCLAUDE1");
+
+  reset(); launch_from("RFCLAUDE1", "PCSE00053", 20, 3000); run(2000);
+  front(NULL, 0); menu_next = RTL_MENU_LIVEAREA; run(2000);
+  menu_next = RTL_MENU_RESUME; run(3000); front(NULL, 0); run(1000);
+  menu_next = RTL_MENU_QUIT; run(6000);
+  expect("PS menu: LiveArea, back in the game, then quit -> the launcher opens", 2, "RFCLAUDE1");
+
+  reset(); launch_from("RFCLAUDE1", "PCSE00053", 20, 3000); run(2000);
+  front(NULL, 0); menu_next = RTL_MENU_LIVEAREA; run(2000); /* or the 30 s timeout */
+  front("PCSE00053", 20); run(3000);                           /* back in from LiveArea */
+  front(NULL, 0); menu_next = RTL_MENU_QUIT; run(6000);
+  expect("PS menu: LiveArea, back in from LiveArea, quit -> the launcher opens", 1, "RFCLAUDE1");
+
+  reset(); launch_from("RFCLAUDE1", "PCSE00053", 20, 3000); run(2000);
+  front(NULL, 0); menu_next = RTL_MENU_LIVEAREA; run(2000);
+  front("PCSE00053", 20); run(3000); front(NULL, 0); run(1000); die(20); run(6000);
+  expect("PS menu: LiveArea, back in, then closed -> the launcher opens", 1, "RFCLAUDE1");
+
+  reset(); run(1000);
+  expect_int("PS menu: not armed with nothing tracked", menu_arms, 0);
+  front("PCSE00053", 20); run(5000);
+  expect_int("PS menu: not armed for a game started from LiveArea", menu_arms, 0);
+
+  reset_with("launchers=RFCLAUDE1\nps_menu=0\n"); launch_from("RFCLAUDE1", "PCSE00053", 20, 3000); run(5000);
+  expect_int("PS menu: ps_menu=0 -> never armed", menu_arms, 0);
+  expect_int("PS menu: kernel 1.5 -> no art calls", menu_patches, 0);
+  hide_kver = 0x0106;
+  reset(); launch_from("RFCLAUDE1", "PCSE00053", 20, 3000); run(5000);
+  expect_int("PS menu: kernel 1.6 (old art calls) -> no art calls", menu_patches, 0);
+  hide_kver = 0x0107;
+  reset(); launch_from("RFCLAUDE1", "PCSE00053", 20, 3000); run(5000);
+  expect_int("PS menu 1.7: art made once for the tracked game", menu_patches, 1);
+  front(NULL, 0); run(3000); die(20); run(6000);
+  launch_from("RFCLAUDE1", "PCSE00053", 21, 3000); run(5000);
+  expect_int("  the same title again: no new art", menu_patches, 1);
+  front(NULL, 0); run(3000); die(21); run(6000);
+  launch_from("RFCLAUDE1", "PCSE00089", 22, 3000); run(5000);
+  expect_int("  another title: new art", menu_patches, 2);
+  hide_kver = 0x0104;
+  reset(); launch_from("RFCLAUDE1", "PCSE00053", 20, 3000); run(5000);
+  expect_int("PS menu: kernel 1.4 -> no menu calls at all", menu_arms, 0);
+  hide_kver = 0x0102; hide_installed = 0;
+
+  expect_int("no call into a missing hide plugin, in any test (dev1 crash)", hide_bad_calls, 0);
+
+  /* lockscreen.c: the setting, the builds, and the check before patching */
+  reset_with("launchers=RFCLAUDE1\n");
+  expect_int("lockscreen: default is system (left alone)", cfg.lockscreen, LS_SYSTEM);
+  reset_with("launchers=RFCLAUDE1\nlockscreen=boot\n");
+  expect_int("lockscreen=boot", cfg.lockscreen, LS_BOOT);
+  reset_with("launchers=RFCLAUDE1\nlockscreen=NEVER\n");
+  expect_int("lockscreen=NEVER (any case)", cfg.lockscreen, LS_NEVER);
+  reset_with("launchers=RFCLAUDE1\nlockscreen=off\n");
+  expect_int("lockscreen=off (unknown) -> system", cfg.lockscreen, LS_SYSTEM);
+  {
+    const LsBuild *b = ls_find(0x5549BF1F);
+    expect_int("lockscreen: 3.65 known, boot 0x23556E", b ? (int)b->boot : -1, 0x23556E);
+    expect_int("lockscreen: 3.65 wake 0x23626E", b ? (int)b->wake : -1, 0x23626E);
+    expect_int("lockscreen: unknown SceShell -> not patched", ls_find(0x12345678) == NULL, 1);
+    /* the bytes read from this Vita's 3.65 SceShell (decrypted, 2026-12-10) */
+    static const unsigned char boot365[6] = {0x26, 0xf2, 0xc4, 0xea, 0x01, 0x28};
+    static const unsigned char wake365[6] = {0x25, 0xf2, 0x44, 0xec, 0x01, 0x28};
+    static const unsigned char patched[6] = {0x01, 0x20, 0x00, 0xbf, 0x01, 0x28};
+    static const unsigned char other[6] = {0x26, 0xf2, 0xc4, 0xea, 0x00, 0x28};
+    expect_int("lockscreen: 3.65 boot code looks right", ls_looks_right(boot365), 1);
+    expect_int("lockscreen: 3.65 wake code looks right", ls_looks_right(wake365), 1);
+    expect_int("lockscreen: already patched (NoLockScreen) -> left", ls_looks_right(patched), 0);
+    expect_int("lockscreen: call not followed by cmp r0,#1 -> left", ls_looks_right(other), 0);
+  }
 
   printf("%s: %d of %d failed\n", fails ? "FAILED" : "ALL PASSED", fails, checks);
   return fails != 0;

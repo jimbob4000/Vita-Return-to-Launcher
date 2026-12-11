@@ -2,6 +2,6 @@
 SIM = $(or $(TMPDIR),/tmp)/rtl_sim
 run: $(SIM)
 	$(SIM)
-$(SIM): sim.c ../main.c ../default_config.h
+$(SIM): sim.c ../main.c ../lockscreen.c ../default_config.h
 	cc -std=gnu11 -DRTL_HOST_TEST -DRTL_VERSION='"test"' -DRTL_AUTOBOOT=1 -Wall -Wno-unused-function -idirafter $(VITASDK)/arm-vita-eabi/include -o $@ sim.c
 .PHONY: run

@@ -133,6 +133,45 @@ static void tai_tests(void) {
   tai_count(two, strlen(two), &a, &m);
   check("count: 2 active, 1 under *main", a == 2 && m == 1);
 
+  { /* the hide-livearea kernel plugin, under *KERNEL */
+    const char *k = "*KERNEL\nur0:tai/a.skprx\n# note\n*main\nur0:tai/return-to-launcher.suprx\n";
+    char ko[512], kb[512];
+    size_t kn, kbn;
+    int ka, ks;
+    check("kernel: installed under *KERNEL, after its last plugin line",
+          tai_install_p(&TAI_KPLUGIN, k, strlen(k), ko, sizeof(ko) - 1, &kn) == TAI_OK &&
+          (ko[kn] = 0, strcmp(ko, "*KERNEL\nur0:tai/a.skprx\nur0:tai/return-to-launcher-hide-livearea.skprx\n"
+                                 "# note\n*main\nur0:tai/return-to-launcher.suprx\n") == 0));
+    tai_count_p(&TAI_KPLUGIN, ko, kn, &ka, &ks);
+    check("kernel: counted once, in *KERNEL", ka == 1 && ks == 1);
+    tai_count(ko, kn, &ka, &ks);
+    check("kernel: not counted as the *main plugin", ka == 1 && ks == 1);
+    check("kernel: only our lines differ", tai_same_except_ours(k, strlen(k), ko, kn));
+    check("kernel: second install -> already", tai_install_p(&TAI_KPLUGIN, ko, kn, kb, sizeof(kb), &kbn) == TAI_ALREADY);
+    check("kernel: remove takes only its line",
+          tai_remove_p(&TAI_KPLUGIN, ko, kn, kb, sizeof(kb), &kbn) == TAI_OK && kbn == strlen(k) && !memcmp(kb, k, kbn));
+    check("kernel: remove the *main plugin leaves the kernel line",
+          tai_remove(ko, kn, kb, sizeof(kb) - 1, &kbn) == TAI_OK &&
+          (kb[kbn] = 0, strstr(kb, "hide-livearea.skprx") && !strstr(kb, "return-to-launcher.suprx")));
+    check("kernel: no *KERNEL -> refused", tai_install_p(&TAI_KPLUGIN, "*main\n", 6, kb, sizeof(kb), &kbn) == TAI_NO_KERNEL);
+    check("kernel: two *KERNEL -> refused",
+          tai_install_p(&TAI_KPLUGIN, "*KERNEL\n*KERNEL\n", 16, kb, sizeof(kb), &kbn) == TAI_TWO_KERNEL);
+    const char *wrong = "*KERNEL\n*main\nur0:tai/return-to-launcher-hide-livearea.skprx\n";
+    check("kernel: its line under *main -> refused (elsewhere)",
+          tai_install_p(&TAI_KPLUGIN, wrong, strlen(wrong), kb, sizeof(kb), &kbn) == TAI_ELSEWHERE);
+    const char *hand = "*KERNEL\nux0:plugins/Return-To-Launcher-Hide-LiveArea.skprx\n";
+    char path[128];
+    check("kernel: a hand-added line on ux0 is found",
+          tai_our_path_p(&TAI_KPLUGIN, hand, strlen(hand), path, sizeof(path)) &&
+          !strcmp(path, "ux0:plugins/Return-To-Launcher-Hide-LiveArea.skprx"));
+    check("kernel: a commented line is not ours",
+          tai_remove_p(&TAI_KPLUGIN, "*KERNEL\n#ur0:tai/return-to-launcher-hide-livearea.skprx\n", 55, kb, sizeof(kb),
+                       &kbn) == TAI_NOT_PRESENT);
+  }
+  check("NoLockScreen found", tai_has_nolockscreen("*main\nur0:tai/nolockscreen.suprx\n", 33) == 1);
+  check("NoLockScreen commented out -> not found", tai_has_nolockscreen("*main\n#ur0:tai/nolockscreen.suprx\n", 34) == 0);
+  check("NoLockScreen: other name ending -> not found", tai_has_nolockscreen("*main\nur0:tai/xnolockscreen.suprx\n", 34) == 0);
+  check("NoLockScreen: no config lines -> not found", tai_has_nolockscreen("*main\n", 6) == 0);
   check("other autoboot: AutoBoot found", tai_other_autoboot("*main\nur0:tai/AutoBoot.suprx\n", 28) != NULL);
   check("other autoboot: commented out -> none", tai_other_autoboot("*main\n# ur0:tai/autoboot.suprx\n", 30) == NULL);
   check("other autoboot: vita-auto-launcher's file name",
@@ -164,6 +203,12 @@ static void tai_tests(void) {
     check("sample config: install after remove ok", tai_install(out, outn, back, sizeof(back), &bn) == TAI_OK);
     check("sample config: only our line differs (remove)", tai_same_except_ours(real, n, out, outn));
     check("sample config: only our line differs (reinstall)", tai_same_except_ours(real, n, back, bn));
+    {
+      static char kk[70000];
+      size_t kn2;
+      check("sample config: kernel plugin installs", tai_install_p(&TAI_KPLUGIN, back, bn, kk, sizeof(kk), &kn2) == TAI_OK);
+      check("sample config: only our lines differ (both)", tai_same_except_ours(real, n, kk, kn2));
+    }
     int c1, c2;
     tai_count(back, bn, &c1, &c2);
     check("sample config: reinstalled under *main once", c1 == 1 && c2 == 1);
@@ -196,6 +241,43 @@ static void settings_tests(void) {
   settings_parse(DEFAULT_CONFIG, strlen(DEFAULT_CONFIG), &s);
   check("default config parses to the defaults", s.enabled == 1 && s.nlaunchers == 0 && s.return_delay_ms == 1000);
   size_t n = settings_write(DEFAULT_CONFIG, strlen(DEFAULT_CONFIG), &s, wbuf, sizeof(wbuf));
+  check("default config: hide_livearea on", s.hide_livearea == 1);
+  {
+    Settings h;
+    settings_parse("hide_livearea=0\n", 16, &h);
+    check("parse: hide_livearea=0 -> off", h.hide_livearea == 0);
+    settings_parse("enabled=1\n", 10, &h);
+    check("parse: no hide_livearea line (1.0 config) -> on", h.hide_livearea == 1);
+    char hb[512];
+    size_t hn = settings_write("hide_livearea=1\n", 16, &h, hb, sizeof(hb) - 1);
+    hb[hn] = 0;
+    h.hide_livearea = 0;
+    hn = settings_write("x=1\nhide_livearea=1\n", 20, &h, hb, sizeof(hb) - 1);
+    hb[hn] = 0;
+    check("write: hide_livearea=0 replaces its own line", strstr(hb, "x=1\nhide_livearea=0\n") == hb);
+  }
+  {
+    Settings h;
+    settings_parse(DEFAULT_CONFIG, strlen(DEFAULT_CONFIG), &h);
+    check("default config: lockscreen system", h.lockscreen == 0);
+    settings_parse("lockscreen=boot\n", 16, &h);
+    check("parse: lockscreen=boot", h.lockscreen == 1);
+    settings_parse("lockscreen=Never\n", 17, &h);
+    check("parse: lockscreen=Never (any case)", h.lockscreen == 2);
+    settings_parse("lockscreen=off\n", 15, &h);
+    check("parse: lockscreen=off (unknown) -> system", h.lockscreen == 0);
+    settings_parse("enabled=1\n", 10, &h);
+    check("parse: no lockscreen line (1.1 config) -> system", h.lockscreen == 0);
+    char hb[512];
+    h.lockscreen = 2;
+    size_t hn = settings_write("x=1\n", 4, &h, hb, sizeof(hb) - 1);
+    hb[hn] = 0;
+    check("write: lockscreen added to a 1.1 config", strstr(hb, "\nlockscreen=never\n") != NULL);
+    h.lockscreen = 1;
+    hn = settings_write("lockscreen=never\ny=2\n", 22, &h, hb, sizeof(hb) - 1);
+    hb[hn] = 0;
+    check("write: lockscreen replaces its own line", strstr(hb, "lockscreen=boot\ny=2\n") == hb);
+  }
   check("writing unchanged defaults gives the same text", n == strlen(DEFAULT_CONFIG) && memcmp(wbuf, DEFAULT_CONFIG, n) == 0);
 
   const char *user =
@@ -212,7 +294,7 @@ static void settings_tests(void) {
   wbuf[n] = 0;
   const char *want =
       "# my notes\nenabled=1\nlaunchers=RFCLAUDE1,HXLC00001,VITASHELL\nautoboot=RETROFLOW\n"
-      "skip_button=SELECT\nskip_lookback_ms=4000\nreturn_delay_ms=700\nunknown=5\ninput_cancels=0\n";
+      "skip_button=SELECT\nskip_lookback_ms=4000\nreturn_delay_ms=700\nunknown=5\ninput_cancels=0\nhide_livearea=1\nlockscreen=system\nps_menu=1\n";
   check("write: own lines changed, others kept, second launchers line merged, missing key added",
         strcmp(wbuf, want) == 0);
   if (strcmp(wbuf, want))
@@ -225,6 +307,10 @@ static void settings_tests(void) {
   settings_parse(bad, strlen(bad), &s);
   check("parse: invalid IDs dropped, delay capped at 30000",
         s.nlaunchers == 1 && !s.autoboot[0] && s.return_delay_ms == 30000);
+  settings_parse(NULL, 0, &s);
+  check("ps_menu: on by default", s.ps_menu == 1);
+  settings_parse("ps_menu=0\n", 10, &s);
+  check("ps_menu=0 parsed", s.ps_menu == 0);
   settings_parse("skip_button=BANANA\n", 19, &s);
   check("parse: unknown skip button -> UP (as the plugin)", s.skip == 0);
 

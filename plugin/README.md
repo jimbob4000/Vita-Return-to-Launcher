@@ -1,6 +1,6 @@
 # ReturnToLauncher plugin
 
-A taiHEN user plugin for SceShell (`*main`). When you close a game that a launcher started, it opens that launcher again. Launchers need no changes. Games started from LiveArea are left alone, and it never starts anything you didn't ask for. It hooks nothing: it only reads which app is in front and whether the game's process is still alive.
+A taiHEN user plugin for SceShell (`*main`). When you close a game that a launcher started, it opens that launcher again. Launchers need no changes. Games started from LiveArea are left alone, and it never starts anything you didn't ask for. It reads which app is in front and whether the game's process is still alive. Its only hooks are on LiveArea's requests to close an app (SceAppMgr imports in SceShell), which it passes on unchanged: they tell the black screen when to start.
 
 Its version comes from the `VERSION` file at the top of the repo (shared with the app); it is in the log's first line and in `plugin.ver`.
 
@@ -25,6 +25,28 @@ Its version comes from the `VERSION` file at the top of the repo (shared with th
 
 Tested on hardware (firmware 3.65): Vita games, RetroArch, Adrenaline (via RETROLNCR), skip button, LiveArea games, fast close then another game.
 
+## The black screen (`return-to-launcher-hide-livearea.skprx`)
+
+A kernel plugin under `*KERNEL` that, when asked, hides SceShell's (LiveArea's) layer of the screen and mutes SceShell's own sounds: apps draw on their own layer and play from their own process, so a game or the launcher shows and sounds as normal. The plugin asks it to hide:
+
+- **when a launcher starts a game:** at the launcher's launch request (or, failing that, the instant its process ends), until the game draws its first frame. If the kernel plugin saw the launcher ask to launch an app, or a new process start, it is a launch: the game may take as long as it needs to appear (up to 60 s; a press or touch on LiveArea still cancels). A launcher that has asked before and exits without asking has quit: LiveArea comes back at once. For launchers that never ask (or older kernel plugins): if no new process starts within 3 s, the launcher was quitting and LiveArea comes back (6 s if no game appears at all);
+- **when you close the game:** at LiveArea's close request, after the page-corner peel, through the wait, until the launcher draws;
+- for 10 s at most each time.
+
+**PS** ends it at once (and cancels a return that hasn't opened the launcher yet). With `return_delay_ms` above 0, a touch or press during the wait also ends it and keeps you on LiveArea; at `0` the launcher is already opening, so touches go to it. The skip button keeps you on LiveArea with no black screen. Without the kernel plugin, or with `hide_livearea=0`, everything works the same with LiveArea showing.
+
+The plugin only calls the kernel plugin after checking it is loaded, and only calls functions its version has.
+
+**Quiet start-up:** when an autoboot title is set, `module_start` asks the kernel plugin to mute LiveArea's sounds and theme music (no black screen, 30 s at most), and the open request starts the usual black screen until the title draws. The health warning comes before the plugin loads and is not touched. If the skip button is held, another autoboot plugin is found or NPXS10079 never appears, the sound comes back at once.
+
+## The PS menu (`ps_menu=1`)
+
+While a game your launcher started is in front, a short PS press shows our menu instead of LiveArea: Resume game, Quit game, Go to LiveArea, over the game's last frame (blurred), with the game's icon and name. The kernel plugin draws it and reads the keys (d-pad, left stick, touch; the system's confirm button chooses, the other resumes, △ quits; 30 s without input goes to LiveArea). The plugin draws the icon (`icon0.png`), the name (`param.sfo`, in the Vita's language) and the labels with the Vita's own fonts, once per game, and carries out the choice: Quit closes the game the way LiveArea does, so the usual return follows.
+
+## The lock screen (`lockscreen`)
+
+`boot` or `never` patch SceShell in memory (`taiInjectData`) at `module_start`, before it shows the lock screen: the check for it returns "skip". It only patches SceShell builds it knows (by NID: 3.60, 3.65, 3.67–3.73 retail, and 3.60/3.65 test units), and only after checking the code there is the original call followed by `cmp r0, #1`; otherwise it logs why and leaves it. The offsets and the instruction come from TheFloW's NoLockScreen (GPL-3; no code copied).
+
 ## Settings: `ux0:data/ReturnToLauncher/config.txt`
 
 If there is no config.txt, the plugin writes one: a short guide to each setting at the top, the settings with their defaults below (`config.sample.txt` is the same text). The defaults have no launchers and no autoboot, so it does nothing until you add one. The file is re-read every 30 s while no game is being watched; `autoboot` needs a reboot.
@@ -37,6 +59,9 @@ If there is no config.txt, the plugin writes one: a short guide to each setting 
 | `skip_button` | `UP` | `UP DOWN LEFT RIGHT L R SELECT START TRIANGLE CIRCLE CROSS SQUARE NONE` |
 | `input_cancels` | `1` | `1`: a new touch or press on LiveArea cancels a return, and marks a game started after a launcher quit as yours. `0`: only the skip button counts |
 | `return_delay_ms` | `1000` | Wait after a game is closed from LiveArea (0–30000). At least 1500 when the game ended by itself |
+| `hide_livearea` | `1` | Black screen instead of LiveArea while a game starts or closes, and the quiet start-up with autoboot, if the kernel plugin is installed |
+| `ps_menu` | `1` | The PS menu in games your launcher started, if the kernel plugin is installed |
+| `lockscreen` | `system` | `system`, `boot` (skip it at start-up) or `never` (also on wake). Read at start-up only |
 | `skip_lookback_ms` | `5000` | How long before the close the skip button still counts |
 | `launch_window_ms` | `8000` | A game must appear this soon after the launcher exits (maximum 15000) |
 
@@ -58,15 +83,15 @@ With the app, or by hand: see the [README](../README.md) at the top of the repo.
 
 **Recovery:** create `ux0:data/ReturnToLauncher/off` and reboot; or hold **L** while powering on (taiHEN skips all plugins), then remove the line.
 
-**Start-up rule:** `module_start` only does read-only checks and creates the thread. Nothing happens for 5 s; until 20 s there are only reads (buttons, touch, the app list, `config.txt`), and log lines wait in memory. All file writes start after that. File writes during `module_start` made vita-agent's loader fail on every boot (probe-1 and probe-2).
+**Start-up rule:** `module_start` only does read-only checks (and the lock screen and quiet start-up calls, which write no files) and creates the thread. Nothing happens for 5 s; until 20 s there are only reads (buttons, touch, the app list, `config.txt`), and log lines wait in memory. All file writes start after that. File writes during `module_start` made vita-agent's loader fail on every boot (probe-1 and probe-2).
 
 ## Build and test
 
 ```
 make            # build/return-to-launcher.suprx, version from ../VERSION (needs $VITASDK/bin on PATH)
-make -C test    # replays the recorded timelines, config parsing and autoboot on the Mac (82 checks)
+make -C test    # replays the recorded timelines, config parsing and autoboot on the Mac (193 checks)
 ```
 
 ## Credits
 
-Hardware findings from Pocket Shelf's return plugin (fthdgn, MIT) and VitaDeck's vdreturn (LuckyISlevin, MIT): launch flags, verify-and-retry, boot timing. Autoboot follows the method of Rinnegatamante's AutoBoot (NPXS10079 as the "shell is up" signal, flags 0xFFFFF). No code was copied. Licence: MIT.
+Hardware findings from Pocket Shelf's return plugin (fthdgn, MIT) and VitaDeck's vdreturn (LuckyISlevin, MIT): launch flags, verify-and-retry, boot timing. Autoboot follows the method of Rinnegatamante's AutoBoot (NPXS10079 as the "shell is up" signal, flags 0xFFFFF). The lock screen offsets and patch come from TheFloW's NoLockScreen (VitaTweaks). No code was copied. Licence: MIT.

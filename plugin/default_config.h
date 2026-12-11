@@ -14,11 +14,21 @@ static const char DEFAULT_CONFIG[] =
 "#                   (UP DOWN LEFT RIGHT L R SELECT START TRIANGLE CIRCLE CROSS SQUARE NONE)\n"
 "# input_cancels     1 = a touch or press on LiveArea also stays on LiveArea\n"
 "# return_delay_ms   wait (ms) after you close a game, before the launcher opens\n"
+"# hide_livearea     1 = black screen instead of LiveArea while a game starts or\n"
+"#                   closes (needs return-to-launcher-hide-livearea.skprx)\n"
+"# ps_menu           1 = PS in a game your launcher started shows Resume / Quit /\n"
+"#                   LiveArea instead of LiveArea (needs the same plugin)\n"
+"# lockscreen        system = as the Vita does, boot = skip it when the Vita\n"
+"#                   starts, never = skip it at start and on wake. Skipping it\n"
+"#                   skips the passcode too. Applies after a restart.\n"
 "\n"
 "enabled=1\n"
 "launchers=\n"
 "autoboot=\n"
 "skip_button=UP\n"
 "input_cancels=1\n"
-"return_delay_ms=1000\n";
+"return_delay_ms=1000\n"
+"hide_livearea=1\n"
+"ps_menu=1\n"
+"lockscreen=system\n";
 #endif

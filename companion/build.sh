@@ -1,5 +1,5 @@
 #!/bin/bash
-# Builds the plugin, the app and build-vita/ReturnToLauncher.vpk.
+# Builds the plugins, the app and build-vita/ReturnToLauncher.vpk.
 # vita-pack-vpk cannot take paths with spaces, so it runs inside the
 # staging folder with relative paths.
 set -e
@@ -12,6 +12,7 @@ if [[ ! "$V" =~ ^([0-9]+)\.([0-9])\.([0-9])$ ]]; then
   exit 1
 fi
 SFO_VER=$(printf '%02d.%s%s' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}")
+make -C ../hide-livearea >/dev/null
 make -C ../plugin >/dev/null
 cmake -S . -B build-vita >/dev/null
 make -C build-vita
@@ -20,6 +21,7 @@ rm -rf "$S"
 mkdir -p "$S/sce_sys/livearea/contents"
 cp build-vita/eboot.bin "$S/eboot.bin"
 cp ../plugin/build/return-to-launcher.suprx "$S/return-to-launcher.suprx"
+cp ../hide-livearea/build/return-to-launcher-hide-livearea.skprx "$S/return-to-launcher-hide-livearea.skprx"
 cp sce_sys/icon0.png "$S/sce_sys/"
 cp sce_sys/livearea/contents/* "$S/sce_sys/livearea/contents/"
 cd "$S"
@@ -27,6 +29,7 @@ vita-mksfoex -s TITLE_ID=RTLCONFIG -s APP_VER=$SFO_VER "Return to Launcher" sce_
 rm -f ../ReturnToLauncher.vpk
 vita-pack-vpk -s sce_sys/param.sfo -b eboot.bin \
   -a return-to-launcher.suprx=return-to-launcher.suprx \
+  -a return-to-launcher-hide-livearea.skprx=return-to-launcher-hide-livearea.skprx \
   -a sce_sys/icon0.png=sce_sys/icon0.png \
   -a sce_sys/livearea/contents/bg.png=sce_sys/livearea/contents/bg.png \
   -a sce_sys/livearea/contents/startup.png=sce_sys/livearea/contents/startup.png \

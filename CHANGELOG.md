@@ -2,6 +2,19 @@
 
 One version covers the plugin and the app; it is set in `VERSION`.
 
+## 1.1.0
+
+- **Black screen** instead of LiveArea, with LiveArea's sounds muted, while a game starts from your launcher and from closing it until the launcher is back, from a new kernel plugin, `return-to-launcher-hide-livearea.skprx`. PS shows LiveArea at any time. On by default; `hide_livearea=0`, or Hide LiveArea in the app, turns it off.
+- **App:** installs, updates and removes the kernel plugin with the plugin (its line goes under `*KERNEL`, with a backup). Updating from 1.0.0 adds it. New setting: Hide LiveArea.
+- **Plugin:** hooks LiveArea's close requests (passing them on unchanged) to start the black screen right after the page-corner peel.
+- **PS menu:** PS in a game your launcher started shows Resume game / Quit game / Go to LiveArea over the game's own picture, with its icon and name, instead of LiveArea. D-pad, left stick or touch to pick; the system's confirm button (✕, or ○ on Japanese Vitas) chooses, the other resumes, △ quits. Labels in the Vita's language. After 30 s without input it goes to LiveArea. `ps_menu=0`, or PS menu in games in the app, turns it off.
+- **Quiet start-up:** with an autoboot app, LiveArea's sounds and theme music are muted from when the plugin loads, and the screen is black from the open request until the app draws: no start-up hiss, LiveArea page or launch sound. The health warning still shows.
+- **Lock screen:** new setting `lockscreen`: `system` (as the Vita does), `boot` (skipped at start-up) or `never` (skipped at start-up and on wake). Skipping it skips the passcode too. Replaces NoLockScreen, which must be removed for it to work; the app warns if it is installed.
+- **Video capture and streaming:** USB video capture with [udcd_uvc](https://github.com/xerpi/vita-udcd-uvc) now shows what the Vita's screen shows (black, or the PS menu) instead of LiveArea.
+- **Slow games:** a game that takes a long time to start (Assassin's Creed III Liberation: about 9 s) is still followed. The plugin goes by the launcher's own launch request, seen by the kernel plugin, instead of fixed waits.
+- **Theme music** is muted with LiveArea's other sounds during the black screen and the PS menu.
+- **Fix:** the wait after a game closes is now timed from when the plugin saw it close. A check that stalled while RetroArch's first process ended could cut the wait short and open the launcher during RetroArch's restart, so LiveArea asked to close RetroArch.
+
 ## 1.0.0
 
 First release.

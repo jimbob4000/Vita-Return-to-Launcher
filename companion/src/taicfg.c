@@ -10,10 +10,12 @@ const char *tai_error_text(int code) {
   case TAI_NOT_PRESENT: return "The plugin is not in the tai config.";
   case TAI_NO_MAIN: return "The tai config has no *main section.";
   case TAI_TWO_MAIN: return "The tai config has more than one *main section.";
-  case TAI_ELSEWHERE: return "The plugin is listed in another section of the tai config.";
+  case TAI_ELSEWHERE: return "A plugin of ours is listed in the wrong section of the tai config.";
   case TAI_NOT_TEXT: return "The tai config is not a plain text file.";
   case TAI_TOO_BIG: return "The tai config is too big (over 64 KB).";
   case TAI_NO_ROOM: return "Out of memory.";
+  case TAI_NO_KERNEL: return "The tai config has no *KERNEL section.";
+  case TAI_TWO_KERNEL: return "The tai config has more than one *KERNEL section.";
   }
   return "Unknown error.";
 }
@@ -62,22 +64,29 @@ static int is_section(const char *in, const Line *l) {
   return s < e && in[s] == '*';
 }
 
-static int is_main(const char *in, const Line *l) {
-  size_t s = l->start, e = l->end;
+const TaiPlugin TAI_PLUGIN = {"return-to-launcher.suprx", "*main", TAI_LINE, TAI_NO_MAIN, TAI_TWO_MAIN};
+const TaiPlugin TAI_KPLUGIN = {"return-to-launcher-hide-livearea.skprx", "*KERNEL", TAI_KLINE, TAI_NO_KERNEL,
+                               TAI_TWO_KERNEL};
+
+static int is_named(const char *in, const Line *l, const char *section) {
+  size_t s = l->start, e = l->end, sl = strlen(section);
   trim(in, &s, &e);
-  return e - s == 5 && memcmp(in + s, "*main", 5) == 0;
+  return e - s == sl && memcmp(in + s, section, sl) == 0;
 }
 
-/* An active (not commented) line that loads return-to-launcher.suprx. */
-static int is_ours(const char *in, const Line *l) {
-  static const char name[] = "return-to-launcher.suprx";
-  const size_t nl = sizeof(name) - 1;
+/* An active (not commented) line that loads p's file. */
+static int is_ours(const TaiPlugin *p, const char *in, const Line *l) {
+  const size_t nl = strlen(p->file);
   size_t s = l->start, e = l->end;
   trim(in, &s, &e);
   if (s >= e || in[s] == '#' || in[s] == '*' || e - s < nl + 1)
     return 0;
   char before = in[e - nl - 1];
-  return (before == '/' || before == ':') && strncasecmp(in + e - nl, name, nl) == 0;
+  return (before == '/' || before == ':') && strncasecmp(in + e - nl, p->file, nl) == 0;
+}
+
+static int is_any_ours(const char *in, const Line *l) {
+  return is_ours(&TAI_PLUGIN, in, l) || is_ours(&TAI_KPLUGIN, in, l);
 }
 
 int tai_check(const char *in, size_t n) {
@@ -91,13 +100,13 @@ int tai_check(const char *in, size_t n) {
   return TAI_OK;
 }
 
-void tai_count(const char *in, size_t n, int *active, int *in_main) {
+void tai_count_p(const TaiPlugin *pl, const char *in, size_t n, int *active, int *in_main) {
   Line l;
   int a = 0, m = 0, inside = 0;
   for (size_t p = 0; next_line(in, n, p, &l); p = l.next) {
     if (is_section(in, &l)) {
-      inside = is_main(in, &l);
-    } else if (is_ours(in, &l)) {
+      inside = is_named(in, &l, pl->section);
+    } else if (is_ours(pl, in, &l)) {
       a++;
       if (inside)
         m++;
@@ -109,13 +118,13 @@ void tai_count(const char *in, size_t n, int *active, int *in_main) {
     *in_main = m;
 }
 
-int tai_our_path(const char *in, size_t n, char *out, size_t cap) {
+int tai_our_path_p(const TaiPlugin *pl, const char *in, size_t n, char *out, size_t cap) {
   Line l;
   int inside = 0;
   for (size_t p = 0; next_line(in, n, p, &l); p = l.next) {
     if (is_section(in, &l)) {
-      inside = is_main(in, &l);
-    } else if (inside && is_ours(in, &l)) {
+      inside = is_named(in, &l, pl->section);
+    } else if (inside && is_ours(pl, in, &l)) {
       size_t s = l.start, e = l.end;
       trim(in, &s, &e);
       if (e - s >= cap)
@@ -128,7 +137,7 @@ int tai_our_path(const char *in, size_t n, char *out, size_t cap) {
   return 0;
 }
 
-int tai_install(const char *in, size_t n, char *out, size_t cap, size_t *outn) {
+int tai_install_p(const TaiPlugin *pl, const char *in, size_t n, char *out, size_t cap, size_t *outn) {
   int r = tai_check(in, n);
   if (r)
     return r;
@@ -138,7 +147,7 @@ int tai_install(const char *in, size_t n, char *out, size_t cap, size_t *outn) {
   int needs_eol = 0;      /* the line before has no line break (end of file) */
   for (size_t p = 0; next_line(in, n, p, &l); p = l.next) {
     if (is_section(in, &l)) {
-      inside = is_main(in, &l);
+      inside = is_named(in, &l, pl->section);
       if (inside) {
         mains++;
         found = 1;
@@ -152,11 +161,11 @@ int tai_install(const char *in, size_t n, char *out, size_t cap, size_t *outn) {
     }
   }
   if (!found)
-    return TAI_NO_MAIN;
+    return pl->no_section;
   if (mains > 1)
-    return TAI_TWO_MAIN;
+    return pl->two_sections;
   int active, in_main;
-  tai_count(in, n, &active, &in_main);
+  tai_count_p(pl, in, n, &active, &in_main);
   if (in_main)
     return TAI_ALREADY;
   if (active)
@@ -166,7 +175,7 @@ int tai_install(const char *in, size_t n, char *out, size_t cap, size_t *outn) {
   for (size_t i = 0; i + 1 < n && !crlf; i++)
     crlf = in[i] == '\r' && in[i + 1] == '\n';
   const char *eol = crlf ? "\r\n" : "\n";
-  size_t el = strlen(eol), ll = strlen(TAI_LINE);
+  size_t el = strlen(eol), ll = strlen(pl->line);
   size_t total = n + ll + el + (needs_eol ? el : 0);
   if (total > cap)
     return TAI_NO_ROOM;
@@ -177,7 +186,7 @@ int tai_install(const char *in, size_t n, char *out, size_t cap, size_t *outn) {
     memcpy(out + o, eol, el);
     o += el;
   }
-  memcpy(out + o, TAI_LINE, ll);
+  memcpy(out + o, pl->line, ll);
   o += ll;
   memcpy(out + o, eol, el);
   o += el;
@@ -187,12 +196,13 @@ int tai_install(const char *in, size_t n, char *out, size_t cap, size_t *outn) {
   return TAI_OK;
 }
 
-/* Copies in to out without our active lines; returns the new length. */
-static size_t strip(const char *in, size_t n, char *out) {
+/* Copies in to out without p's active lines (both plugins' if p is NULL);
+ * returns the new length. */
+static size_t strip(const TaiPlugin *pl, const char *in, size_t n, char *out) {
   Line l;
   size_t o = 0;
   for (size_t p = 0; next_line(in, n, p, &l); p = l.next) {
-    if (is_ours(in, &l))
+    if (pl ? is_ours(pl, in, &l) : is_any_ours(in, &l))
       continue;
     memcpy(out + o, in + l.start, l.next - l.start);
     o += l.next - l.start;
@@ -200,25 +210,38 @@ static size_t strip(const char *in, size_t n, char *out) {
   return o;
 }
 
-int tai_remove(const char *in, size_t n, char *out, size_t cap, size_t *outn) {
+int tai_remove_p(const TaiPlugin *pl, const char *in, size_t n, char *out, size_t cap, size_t *outn) {
   int r = tai_check(in, n);
   if (r)
     return r;
   int active;
-  tai_count(in, n, &active, NULL);
+  tai_count_p(pl, in, n, &active, NULL);
   if (!active)
     return TAI_NOT_PRESENT;
   if (cap < n)
     return TAI_NO_ROOM;
-  *outn = strip(in, n, out);
+  *outn = strip(pl, in, n, out);
   return TAI_OK;
+}
+
+void tai_count(const char *in, size_t n, int *active, int *in_main) {
+  tai_count_p(&TAI_PLUGIN, in, n, active, in_main);
+}
+int tai_our_path(const char *in, size_t n, char *out, size_t cap) {
+  return tai_our_path_p(&TAI_PLUGIN, in, n, out, cap);
+}
+int tai_install(const char *in, size_t n, char *out, size_t cap, size_t *outn) {
+  return tai_install_p(&TAI_PLUGIN, in, n, out, cap, outn);
+}
+int tai_remove(const char *in, size_t n, char *out, size_t cap, size_t *outn) {
+  return tai_remove_p(&TAI_PLUGIN, in, n, out, cap, outn);
 }
 
 int tai_same_except_ours(const char *a, size_t an, const char *b, size_t bn) {
   char *sa = malloc(an + 1), *sb = malloc(bn + 1);
   int same = 0;
   if (sa && sb) {
-    size_t la = strip(a, an, sa), lb = strip(b, bn, sb);
+    size_t la = strip(NULL, a, an, sa), lb = strip(NULL, b, bn, sb);
     /* the line before an added last line may have gained a line break */
     while (la && (sa[la - 1] == '\n' || sa[la - 1] == '\r'))
       la--;
@@ -248,4 +271,19 @@ const char *tai_other_autoboot(const char *in, size_t n) {
     }
   }
   return NULL;
+}
+
+int tai_has_nolockscreen(const char *in, size_t n) {
+  static const char name[] = "nolockscreen.suprx";
+  size_t kl = sizeof(name) - 1;
+  Line l;
+  for (size_t p = 0; next_line(in, n, p, &l); p = l.next) {
+    size_t s = l.start, e = l.end;
+    trim(in, &s, &e);
+    if (s >= e || in[s] == '#' || in[s] == '*' || e - s < kl)
+      continue;
+    if (strncasecmp(in + e - kl, name, kl) == 0 && (e - s == kl || in[e - kl - 1] == '/' || in[e - kl - 1] == ':'))
+      return 1;
+  }
+  return 0;
 }

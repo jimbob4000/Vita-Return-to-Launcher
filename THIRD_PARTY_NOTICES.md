@@ -33,3 +33,7 @@ THE SOFTWARE.
 ## Material Symbols
 
 The app icon combines the "rocket_launch" and "settings" symbols from Google's Material Symbols (https://fonts.google.com/icons), licensed under the Apache License, Version 2.0: https://www.apache.org/licenses/LICENSE-2.0
+
+## NoLockScreen (VitaTweaks)
+
+The plugin's `lockscreen` setting (plugin/lockscreen.c) patches the same two places in SceShell that TheFloW's NoLockScreen does, using the offsets and the patch instruction found by that project: https://github.com/TheOfficialFloW/VitaTweaks (NoLockScreen, Copyright (C) 2018 TheFloW, GNU GPL v3). No NoLockScreen code is included; the implementation here is separate and checks the code at each place before patching.

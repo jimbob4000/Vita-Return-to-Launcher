@@ -46,7 +46,13 @@
 #include <psp2/kernel/processmgr.h>
 #include <psp2/kernel/threadmgr.h>
 #include <psp2/touch.h>
+#include <psp2/vshbridge.h>
+#ifndef RTL_HOST_TEST
+#include <taihen.h>
+#endif
 #include <stdarg.h>
+
+#include "../hide-livearea/hide_livearea.h"
 
 #ifndef RTL_VERSION
 #error "RTL_VERSION comes from the VERSION file: build with make"
@@ -86,7 +92,7 @@
  * only lets the SAME title count as a restart; a different title must follow
  * a death in front. */
 #define CHAIN_LEFT_MS    1500
-#define STACK_SIZE       0x2000
+#define STACK_SIZE       0x8000 /* 1.6: the PS menu art uses the font library from this thread */
 /* A game that ended by itself (in front, or within CHAIN_LEFT_MS of leaving
  * it) may be restarting: RetroArch's second process appeared up to 1.4 s
  * after the first ended. The wait is at least this long then, whatever
@@ -110,7 +116,12 @@ static struct {
   unsigned skip_lookback_ms;
   unsigned launch_window_ms;
   int input_cancels;
+  int hide_livearea; /* use return-to-launcher-hide-livearea.skprx if installed */
+  int ps_menu;       /* its PS menu (1.5+) in games the launcher started */
+  int lockscreen;    /* LS_SYSTEM, LS_BOOT, LS_NEVER (lockscreen.c), at start only */
 } cfg;
+
+#include "lockscreen.c"
 
 #include "default_config.h"
 
@@ -314,6 +325,12 @@ static void config_kv(const char *k, int kl, const char *v, int vl) {
     cfg.input_cancels = parse_uint(v, vl, 1) != 0;
   else if (key_is(k, kl, "launch_window_ms"))
     cfg.launch_window_ms = parse_uint(v, vl, cfg.launch_window_ms);
+  else if (key_is(k, kl, "hide_livearea"))
+    cfg.hide_livearea = parse_uint(v, vl, 1) != 0;
+  else if (key_is(k, kl, "ps_menu"))
+    cfg.ps_menu = parse_uint(v, vl, 1) != 0;
+  else if (key_is(k, kl, "lockscreen"))
+    cfg.lockscreen = ls_parse(v, vl);
 }
 
 /* Returns 1 if config.txt was read. Without it the plugin does nothing. */
@@ -326,6 +343,8 @@ static int config_load(int verbose) {
   cfg.input_cancels = 1;
   cfg.skip_lookback_ms = 5000;
   cfg.launch_window_ms = 8000;
+  cfg.hide_livearea = 1;
+  cfg.ps_menu = 1;
   int n = read_text(CONFIG, buf, sizeof(buf));
   if (n < 0) {
     cfg.enabled = 0;
@@ -340,10 +359,11 @@ static int config_load(int verbose) {
   if (cfg.launch_window_ms > 15000)
     cfg.launch_window_ms = 15000;
   if (verbose) {
-    log_line("config: enabled=%d launchers=%d autoboot=%s skip=0x%X input_cancels=%d delay=%u lookback=%u window=%u",
+    log_line("config: enabled=%d launchers=%d autoboot=%s skip=0x%X input_cancels=%d delay=%u lookback=%u window=%u hide=%d menu=%d lockscreen=%s",
              cfg.enabled, cfg.nlaunchers, cfg.autoboot.id[0] ? cfg.autoboot.id : "-",
              cfg.skip_button, cfg.input_cancels, cfg.return_delay_ms, cfg.skip_lookback_ms,
-             cfg.launch_window_ms);
+             cfg.launch_window_ms, cfg.hide_livearea, cfg.ps_menu,
+             cfg.lockscreen == LS_BOOT ? "boot" : cfg.lockscreen == LS_NEVER ? "never" : "system");
     for (int i = 0; i < cfg.nlaunchers; i++)
       log_line("config: launcher %s", cfg.launchers[i].id);
   }
@@ -355,6 +375,7 @@ static int config_load(int verbose) {
 typedef struct {
   char name[16];
   SceUID pid;
+  SceInt32 appid;
 } Front;
 
 /* The app in front, or name "" if none. On hardware the list held only the
@@ -377,6 +398,7 @@ static void front_get(Front *f) {
     if (!f->name[0] || (is_system(f->name) && !is_system(name))) {
       sceClibMemcpy(f->name, name, sizeof(f->name));
       f->pid = pid;
+      f->appid = ids[i];
     }
   }
 }
@@ -564,6 +586,38 @@ static struct {
 
 /* Called every poll from AB_FROM_MS until it has decided. File access here
  * is read-only: it may run before the log is ready. */
+/* Quiet boot (1.2.0, kernel interface 1.9): when this start will open a
+ * title, LiveArea's sound and theme music are muted from module_start (the
+ * hiss at ~12 s), and the screen goes black at the open request until the
+ * title draws (its LiveArea page and launch sound at ~16 s). The health
+ * warning shows before this plugin loads and is not touched. */
+#define HIDE_MODULE "RtlHideLiveArea"
+static struct {
+  int ver;   /* the kernel plugin's interface, from module_start; 0: none */
+  int muted; /* rtlHideMute is on */
+} boot;
+
+static void boot_quiet_start(void) {
+  if (!cfg.enabled || !cfg.autoboot.id[0] || !cfg.hide_livearea || !RTL_AUTOBOOT)
+    return;
+  int buf[2] = {0, 0};
+  if (_vshKernelSearchModuleByName(HIDE_MODULE, buf) < 0)
+    return;
+  int r = rtlHideInit();
+  boot.ver = r > 0 ? r : 0;
+  if (boot.ver >= RTL_HIDE_MUTE_VER && rtlHideMute(RTL_MUTE_MAX_MS) >= 0)
+    boot.muted = 1;
+}
+
+/* not opening a title at boot: LiveArea's sound back now */
+static void boot_quiet_end(void) {
+  if (boot.muted) {
+    rtlHideMute(0);
+    boot.muted = 0;
+    log_line("autoboot: LiveArea sound back");
+  }
+}
+
 static void autoboot_poll(SceUInt64 now, const Front *f, unsigned buttons) {
   if (ab.done)
     return;
@@ -579,6 +633,7 @@ static void autoboot_poll(SceUInt64 now, const Front *f, unsigned buttons) {
   if (sceClibStrncmp(f->name, "NPXS10079", 10) != 0) {
     if (now - ab.t0 >= AB_GIVE_UP_MS) {
       ab.done = 1;
+      boot_quiet_end();
       if (cfg.enabled && cfg.autoboot.id[0])
         log_line("autoboot: NPXS10079 not seen within %u s, not opening %s",
                  AB_GIVE_UP_MS / 1000, cfg.autoboot.id);
@@ -586,6 +641,9 @@ static void autoboot_poll(SceUInt64 now, const Front *f, unsigned buttons) {
     return;
   }
   ab.done = 1;
+  if (!cfg.enabled || !cfg.autoboot.id[0] || !RTL_AUTOBOOT ||
+      (cfg.skip_button && (ab.held & cfg.skip_button)) || ab.conflict)
+    boot_quiet_end();
   if (!cfg.enabled || !cfg.autoboot.id[0])
     return;
   log_line("autoboot: NPXS10079 seen %u ms after start", (unsigned)(now - ab.t0));
@@ -600,6 +658,17 @@ static void autoboot_poll(SceUInt64 now, const Front *f, unsigned buttons) {
   if (ab.conflict) {
     log_line("autoboot: another autoboot plugin is installed, not opening %s", cfg.autoboot.id);
     return;
+  }
+  if (boot.muted)
+    log_line("autoboot: LiveArea sound muted since start (interface %d.%d)", boot.ver >> 8, boot.ver & 0xFF);
+  /* black until the title draws: its LiveArea page and launch sound */
+  if (boot.ver && cfg.hide_livearea) {
+    int r = rtlHideShow(RTL_HIDE_MAX_MS, 0);
+    if (r < 0)
+      log_line("autoboot: hide refused 0x%08X", (unsigned)r);
+    else
+      log_line("autoboot: hiding LiveArea until %s draws", cfg.autoboot.id);
+    boot.muted = 0; /* the hide takes over the mute */
   }
   /* 0xFFFFF: AutoBoot's and Pocket Shelf's flags at boot */
   open_title(cfg.autoboot.id, 0xFFFFF, "", "autoboot");
@@ -616,7 +685,9 @@ static struct {
   SceUInt64 t_state;    /* when the current state began */
   Tid trk;              /* the tracked title and process */
   SceUID trk_pid;
+  SceInt32 trk_appid;   /* its app id, seen while in front (for quitting it) */
   int trk_in_front;     /* it was in front at the last poll it was alive */
+  int stay;             /* LiveArea was chosen in the PS menu: no return */
   SceUInt64 t_left;     /* when it last left the front */
   int gone_in_front;    /* died in front or just after leaving it: the same
                            title starting again is a restart */
@@ -626,6 +697,7 @@ static struct {
   SceUInt64 t_skip;     /* last time the skip button was seen on LiveArea */
   Front prev;           /* previous poll's front app */
   Tid cand;             /* launcher that just exited while in front */
+  int cand_req;         /* 1.11 kernel: it asked to launch an app before exiting */
   SceUInt64 t_cand;
 } st;
 
@@ -645,15 +717,435 @@ static void set_state(int s, const char *why) {
   st.t_state = g_now;
 }
 
+/* ------------------------------------------------------- hide LiveArea */
+
+/* The optional kernel plugin, linked weakly so this plugin still loads
+ * without it. A weak import that was never resolved must NOT be called: on
+ * hardware that ran garbage and shut the Vita down (1.1.0-dev1, 2026-12-10).
+ * So no rtlHide* call is made unless the kernel module is found loaded;
+ * every call goes through the hide.ver check below. */
+static struct {
+  int ver;            /* its version (> 0) if installed and ready */
+  int active;         /* asked to hide and not seen ending yet */
+  SceUInt64 t_on;
+  SceUID w_pid;       /* process the kernel plugin watches (1.1+), 0 = none */
+  unsigned w_ms;
+  int created_seen;   /* 1.2+: a new process followed the launcher's exit */
+  SceUID m_pid;       /* 1.5+: the game the PS menu is armed for, 0 = none */
+  int m_showing;
+  char m_art[10];     /* 1.6+: the title whose icon and name the menu has */
+} hide;
+
+#define HIDE_UNTIL_OPEN_MS 2000 /* after the wait, until the open request */
+#define HIDE_LAUNCH_GIVEUP_MS 6000 /* a launcher exited but no game came (AC III took 5 s) */
+/* 1.2+: no new process at all this long after a launcher exited: it quit */
+#define HIDE_NO_PROCESS_MS 3000 /* GoldenEye's process came 1.3 s after */
+/* 1.11 kernel: a launch request or a new process proves a launch: the game
+ * may take as long as it needs to appear (AC III Liberation: 8.7 s), up to
+ * this. A launcher seen asking once this boot that exits without asking
+ * has quit: LiveArea at once. Launchers that never ask keep the times above. */
+#define LAUNCH_SURE_MAX_MS 60000
+#define MAX_REQUESTERS 8
+static Tid requesters[MAX_REQUESTERS];
+static int nrequesters;
+
+static void requester_note(const Tid *t) {
+  if (tid_in(requesters, nrequesters, t->id) || nrequesters >= MAX_REQUESTERS)
+    return;
+  requesters[nrequesters++] = *t;
+}
+
+
+static void hide_init(void) {
+  hide.ver = 0;
+  int buf[2] = {0, 0};
+  SceUID mod = _vshKernelSearchModuleByName(HIDE_MODULE, buf);
+  if (mod < 0) {
+    log_line("hide-livearea: not installed (0x%08X)", (unsigned)mod);
+    return;
+  }
+  int r = rtlHideInit();
+  hide.ver = r > 0 ? r : 0;
+  if (hide.ver)
+    log_line("hide-livearea: loaded (interface %d.%d)", hide.ver >> 8, hide.ver & 0xFF);
+  else
+    log_line("hide-livearea: not installed (0x%08X)", (unsigned)r);
+}
+
+static void hide_show(unsigned ms, SceUID closed_pid, const char *why) {
+  if (!hide.ver || !cfg.hide_livearea)
+    return;
+  int r = rtlHideShow(ms, closed_pid);
+  if (r < 0) {
+    log_line("hide-livearea: %s: refused 0x%08X", why, (unsigned)r);
+    return;
+  }
+  if (!hide.active)
+    hide.t_on = g_now;
+  hide.active = 1;
+  log_line("hide-livearea: hiding (%s, up to %u ms)", why, ms);
+}
+
+/* 1.1+: ask the kernel plugin to hide the instant `pid` ends (0 = none). */
+static void hide_watch(SceUID pid, unsigned ms) {
+  if (hide.ver < RTL_HIDE_WATCH_VER || (!cfg.hide_livearea && pid))
+    return;
+  if (pid == hide.w_pid && (!pid || ms == hide.w_ms))
+    return;
+  int r = rtlHideWatch(pid, ms);
+  hide.w_pid = r < 0 ? 0 : pid;
+  hide.w_ms = ms;
+  if (r < 0)
+    log_line("hide-livearea: watch 0x%X refused 0x%08X", (unsigned)pid, (unsigned)r);
+}
+
+/* LiveArea's own close requests (hooked in SceShell, our process). When you
+ * peel a game closed, LiveArea starts sliding to the next page before the
+ * process is killed, so the kernel's kill event is too late to cover it.
+ * Hiding at the request is earlier. Which function LiveArea uses isn't
+ * documented, so all five are hooked; the log names the one that fired.
+ * Hooks run on LiveArea's thread: they only call rtlHideShow and note what
+ * they saw; the worker logs it. */
+enum { CLOSE_BY_PID, CLOSE_BY_APPID_SHELL, CLOSE_BY_APPID, CLOSE_OTHER, CLOSE_BY_NAME, CLOSE_N };
+static const char *const close_fn[CLOSE_N] = {
+  "DestroyOtherAppByPidForShell", "DestroyOtherAppByAppIdForShell", "DestroyAppByAppId",
+  "DestroyOtherApp", "DestroyAppByName"};
+static volatile SceUID close_target; /* the tracked game while it's watched, else 0 */
+static volatile unsigned close_ms;
+static volatile int close_seen, close_arg, close_pid, close_hid;
+
+static void on_close_request(int kind, int arg) {
+  SceUID pid = kind == CLOSE_BY_PID ? arg
+             : (kind == CLOSE_BY_APPID_SHELL || kind == CLOSE_BY_APPID) ? sceAppMgrGetProcessIdByAppIdForShell(arg)
+             : 0;
+  SceUID t = close_target;
+  if (t && (pid == t || kind == CLOSE_OTHER) && hide.ver && cfg.hide_livearea && rtlHideShow(close_ms, t) >= 0)
+    close_hid = 1;
+  close_arg = kind == CLOSE_BY_NAME ? 0 : arg;
+  close_pid = pid;
+  close_seen = kind + 1;
+}
+
+#ifndef RTL_HOST_TEST
+#include "menu_art.c"
+#else
+static void menu_art(const char *id) { (void)id; rtlMenuLayer(RTL_MENU_LAYER_BUILTIN, 0, 0, NULL); }
+#endif
+
+/* 1.5+: the PS menu (hide-livearea/menu.c). Armed while a game the launcher
+ * started is tracked: a short PS press in it shows our menu instead of
+ * LiveArea. The kernel plugin shows it and reads the keys; this carries out
+ * the choice. Quit closes the game the way LiveArea does (by app id), so the
+ * usual return follows; the kernel has already turned the black screen on. */
+static void menu_step(void) {
+  if (hide.ver < RTL_MENU_VER)
+    return;
+  SceUID want = st.state == ARMED && cfg.ps_menu ? st.trk_pid : 0;
+  if (want && hide.ver >= RTL_MENU_LAYER_VER && sceClibStrncmp(hide.m_art, st.trk.id, 9) != 0) {
+    menu_art(st.trk.id); /* its icon, name and labels, once per title */
+    sceClibMemcpy(hide.m_art, st.trk.id, sizeof(hide.m_art));
+  }
+  if (want != hide.m_pid) {
+    int r = rtlMenuArm(want);
+    hide.m_pid = want;
+    if (r < 0 && want)
+      log_line("PS menu: refused 0x%08X", (unsigned)r);
+  }
+  int c = rtlMenuPoll();
+  if (c < 0)
+    return;
+  int showing = (c & RTL_MENU_SHOWING) != 0;
+  if (showing != hide.m_showing) {
+    hide.m_showing = showing;
+    if (showing) {
+      static const char *const bg[] = {"none", "the game's picture", "black (pixel format)", "black (frame size)",
+                                        "black (could not read it)", "black (no frame)", "black (no reader)"};
+      int b = (c >> 16) & 0xF;
+      log_line("PS menu: shown over %s, background: %s (format 0x%02X)", st.trk.id, b < 7 ? bg[b] : "?",
+               (unsigned)(c >> 20) & 0xFF);
+    }
+  }
+  switch (c & 0xFF) {
+  case RTL_MENU_RESUME:
+    st.stay = 0;
+    log_line("PS menu: resume %s", st.trk.id);
+    if (st.state == ARMED)
+      open_title(st.trk.id, 0x20000, "", "PS menu");
+    break;
+  case RTL_MENU_QUIT:
+    st.stay = 0; /* Quit always goes back to the launcher */
+    if (st.state == ARMED) {
+      if (!hide.active)
+        hide.t_on = g_now;
+      hide.active = 1; /* the kernel plugin turned the black screen on */
+      int r = st.trk_appid ? sceAppMgrDestroyAppByAppId(st.trk_appid) : sceAppMgrDestroyAppByName(st.trk.id);
+      log_line("PS menu: quit %s (app id 0x%X) -> 0x%08X", st.trk.id, (unsigned)st.trk_appid, (unsigned)r);
+    }
+    break;
+  case RTL_MENU_LIVEAREA:
+    /* you chose LiveArea: closing the game from there stays on LiveArea */
+    if (st.state == ARMED)
+      st.stay = 1;
+    log_line("PS menu: LiveArea (closing %s will stay on LiveArea)", st.trk.id);
+    break;
+  }
+}
+
+/* Worker side: log a close request and take over a hide it started. */
+static void close_absorb(void) {
+  int k = close_seen;
+  if (!k)
+    return;
+  close_seen = 0;
+  log_line("LiveArea close request: %s(0x%X) pid 0x%X%s", close_fn[k - 1], (unsigned)close_arg,
+           (unsigned)close_pid, close_hid ? " -> hiding" : "");
+  if (close_hid) {
+    close_hid = 0;
+    if (!hide.active)
+      hide.t_on = g_now;
+    hide.active = 1;
+  }
+}
+
+#ifndef RTL_HOST_TEST
+static tai_hook_ref_t close_ref[CLOSE_N];
+static SceUID close_hook[CLOSE_N] = {-1, -1, -1, -1, -1};
+static int h_by_pid(int a, int b, int c, int d) {
+  on_close_request(CLOSE_BY_PID, a);
+  return TAI_CONTINUE(int, close_ref[CLOSE_BY_PID], a, b, c, d);
+}
+static int h_by_appid_shell(int a, int b, int c, int d) {
+  on_close_request(CLOSE_BY_APPID_SHELL, a);
+  return TAI_CONTINUE(int, close_ref[CLOSE_BY_APPID_SHELL], a, b, c, d);
+}
+static int h_by_appid(int a, int b, int c, int d) {
+  on_close_request(CLOSE_BY_APPID, a);
+  return TAI_CONTINUE(int, close_ref[CLOSE_BY_APPID], a, b, c, d);
+}
+static int h_other(int a, int b, int c, int d) {
+  on_close_request(CLOSE_OTHER, 0);
+  return TAI_CONTINUE(int, close_ref[CLOSE_OTHER], a, b, c, d);
+}
+static int h_by_name(int a, int b, int c, int d) {
+  on_close_request(CLOSE_BY_NAME, 0);
+  return TAI_CONTINUE(int, close_ref[CLOSE_BY_NAME], a, b, c, d);
+}
+
+#define APPMGR_LIB 0x8AF17416
+static void close_hooks_install(void) {
+  static const uint32_t nid[CLOSE_N] = {0x5420D23C, 0xDC70C5F7, 0x54368A0B, 0x3EF143BF, 0xEB318002};
+  static const void *const fn[CLOSE_N] = {h_by_pid, h_by_appid_shell, h_by_appid, h_other, h_by_name};
+  char got[CLOSE_N + 1];
+  for (int i = 0; i < CLOSE_N; i++) {
+    close_hook[i] = taiHookFunctionImport(&close_ref[i], TAI_MAIN_MODULE, APPMGR_LIB, nid[i], fn[i]);
+    got[i] = close_hook[i] >= 0 ? '+' : '-';
+  }
+  got[CLOSE_N] = 0;
+  log_line("close hooks (pid, appid-shell, appid, other, name): %s", got);
+}
+
+static void close_hooks_release(void) {
+  for (int i = 0; i < CLOSE_N; i++)
+    if (close_hook[i] >= 0) {
+      taiHookRelease(close_hook[i], close_ref[i]);
+      close_hook[i] = -1;
+    }
+}
+#endif
+
+#if defined(RTL_AUDIO_PROBE) && !defined(RTL_HOST_TEST)
+/* Probe build only (make AUDIO_PROBE=1): how does LiveArea play its sounds?
+ * Hooks SceShell's SceAudio imports, passes everything on unchanged, and
+ * notes per port when sound (any sample over a small level) starts and
+ * stops; the worker logs it. Read-only: nothing is muted. */
+#include <psp2/audioout.h>
+#define AP_PORTS 8
+static struct {
+  volatile int port, type, len, freq, mode, outputs;
+  volatile SceUInt64 loud_since, last_loud;
+  int logged;
+} ap[AP_PORTS];
+static volatile int ap_open_seen, ap_open_type, ap_open_len, ap_open_freq, ap_open_mode, ap_open_ret;
+static volatile int ap_rel_seen, ap_rel_port, ap_vol_seen, ap_vol_port, ap_vol_flag, ap_vol_v0;
+static tai_hook_ref_t ap_ref[4];
+static SceUID ap_hook[4] = {-1, -1, -1, -1};
+
+static int ap_slot(int port) {
+  for (int i = 0; i < AP_PORTS; i++)
+    if (ap[i].port == port && ap[i].outputs)
+      return i;
+  for (int i = 0; i < AP_PORTS; i++)
+    if (!ap[i].outputs) {
+      ap[i].port = port;
+      if (!ap[i].len) { /* opened before the hooks: ask the port */
+        int l = sceAudioOutGetConfig(port, SCE_AUDIO_OUT_CONFIG_TYPE_LEN);
+        int f = sceAudioOutGetConfig(port, SCE_AUDIO_OUT_CONFIG_TYPE_FREQ);
+        int m = sceAudioOutGetConfig(port, SCE_AUDIO_OUT_CONFIG_TYPE_MODE);
+        ap[i].len = l > 0 ? l : 0;
+        ap[i].freq = f;
+        ap[i].mode = m == SCE_AUDIO_OUT_MODE_STEREO;
+        ap[i].type = -1;
+      }
+      return i;
+    }
+  return -1;
+}
+
+static int h_ap_open(int type, int len, int freq, int mode) {
+  int r = TAI_CONTINUE(int, ap_ref[0], type, len, freq, mode);
+  ap_open_type = type;
+  ap_open_len = len;
+  ap_open_freq = freq;
+  ap_open_mode = mode;
+  ap_open_ret = r;
+  ap_open_seen++;
+  if (r >= 0) {
+    int i = ap_slot(r);
+    if (i >= 0) {
+      ap[i].type = type;
+      ap[i].len = len;
+      ap[i].freq = freq;
+      ap[i].mode = mode;
+    }
+  }
+  return r;
+}
+
+static volatile int ap_total;
+static int h_ap_output(int port, const void *buf) {
+  ap_total++;
+  int i = ap_slot(port);
+  if (i >= 0) {
+    ap[i].outputs++;
+    if (buf) {
+      const short *b = buf;
+      int n = ap[i].len ? ap[i].len * (ap[i].mode ? 2 : 1) : 64; /* unknown: the smallest port */
+      int loud = 0;
+      for (int k = 0; k < n && !loud; k++)
+        loud = b[k] > 64 || b[k] < -64;
+      if (loud) {
+        SceUInt64 t = now_ms();
+        if (!ap[i].loud_since)
+          ap[i].loud_since = t;
+        ap[i].last_loud = t;
+      }
+    }
+  }
+  return TAI_CONTINUE(int, ap_ref[1], port, buf);
+}
+
+static int h_ap_release(int port) {
+  ap_rel_port = port;
+  ap_rel_seen++;
+  return TAI_CONTINUE(int, ap_ref[2], port);
+}
+
+static int h_ap_volume(int port, int flag, int *vol) {
+  ap_vol_port = port;
+  ap_vol_flag = flag;
+  ap_vol_v0 = vol ? vol[0] : -1;
+  ap_vol_seen++;
+  return TAI_CONTINUE(int, ap_ref[3], port, flag, vol);
+}
+
+static void ap_install(void) {
+  static const uint32_t nid[4] = {0x5BC341E4, 0x02DB3F5F, 0x69E2E6B5, 0x64167F11};
+  static const void *const fn[4] = {h_ap_open, h_ap_output, h_ap_release, h_ap_volume};
+  char got[5];
+  for (int i = 0; i < 4; i++) {
+    /* export hooks: every caller in SceShell, not only its main module
+     * (the import hooks saw nothing on hardware) */
+    ap_hook[i] = taiHookFunctionExport(&ap_ref[i], "SceAudio", 0x438BB957, nid[i], fn[i]);
+    got[i] = ap_hook[i] >= 0 ? '+' : '-';
+  }
+  got[4] = 0;
+  log_line("audio probe export hooks (open, output, release, volume): %s (first 0x%08X)", got, (unsigned)ap_hook[0]);
+}
+
+static void ap_release_hooks(void) {
+  for (int i = 0; i < 4; i++)
+    if (ap_hook[i] >= 0)
+      taiHookRelease(ap_hook[i], ap_ref[i]);
+}
+
+static void ap_report(void) {
+  static int open_seen, rel_seen, vol_seen;
+  if (ap_open_seen != open_seen) {
+    open_seen = ap_open_seen;
+    log_line("audio: open port type %d len %d freq %d mode %d -> 0x%X", ap_open_type, ap_open_len, ap_open_freq,
+             ap_open_mode, (unsigned)ap_open_ret);
+  }
+  if (ap_rel_seen != rel_seen) {
+    rel_seen = ap_rel_seen;
+    log_line("audio: release port 0x%X", (unsigned)ap_rel_port);
+  }
+  if (ap_vol_seen != vol_seen) {
+    vol_seen = ap_vol_seen;
+    log_line("audio: volume port 0x%X flag 0x%X v0 %d", (unsigned)ap_vol_port, (unsigned)ap_vol_flag, ap_vol_v0);
+  }
+  SceUInt64 t = now_ms();
+  static SceUInt64 t_sum;
+  static int sum_last;
+  if (t - t_sum >= 5000 && ap_total != sum_last) {
+    t_sum = t;
+    sum_last = ap_total;
+    char ports[96];
+    ports[0] = 0;
+    int o = 0;
+    for (int i = 0; i < AP_PORTS && o < 80; i++)
+      if (ap[i].outputs)
+        o += sceClibSnprintf(ports + o, sizeof(ports) - o, " 0x%X:%d", (unsigned)ap[i].port, ap[i].outputs);
+    log_line("audio: %d outputs so far;%s", ap_total, ports);
+  }
+  for (int i = 0; i < AP_PORTS; i++) {
+    if (ap[i].loud_since && !ap[i].logged) {
+      ap[i].logged = 1;
+      log_line("audio: port 0x%X (type %d, %d Hz) sound from %u (outputs %d)", (unsigned)ap[i].port, ap[i].type,
+               ap[i].freq, (unsigned)ap[i].loud_since, ap[i].outputs);
+    } else if (ap[i].logged && t - ap[i].last_loud > 300) {
+      log_line("audio: port 0x%X sound ended at %u, lasted %u ms", (unsigned)ap[i].port, (unsigned)ap[i].last_loud,
+               (unsigned)(ap[i].last_loud - ap[i].loud_since));
+      ap[i].loud_since = 0;
+      ap[i].logged = 0;
+    }
+  }
+}
+#endif
+
+static void hide_stop(const char *why) {
+  if (!hide.ver || !hide.active)
+    return;
+  rtlHideStop();
+  hide.active = 0;
+  log_line("hide-livearea: shown again after %u ms (%s)", (unsigned)elapsed(hide.t_on), why);
+}
+
+/* How the hide ended, if it has: RTL_HIDE_BY_*, else 0. */
+static int hide_poll(void) {
+  if (!hide.ver || !hide.active)
+    return 0;
+  int s = rtlHideState();
+  if (s < 0 || (s & RTL_HIDE_ON))
+    return 0;
+  hide.active = 0;
+  log_line("hide-livearea: shown again after %u ms (%s)", (unsigned)elapsed(hide.t_on),
+           s & RTL_HIDE_BY_APP ? "an app is on screen" : s & RTL_HIDE_BY_PS ? "PS pressed"
+           : s & RTL_HIDE_BY_TIME ? "time limit" : "stopped");
+  return s ? s : RTL_HIDE_BY_STOP;
+}
+
 static void cancel(const char *why) {
   set_state(IDLE, why);
+  hide_stop("return cancelled");
 }
 
 static void track(const Front *f) {
   sceClibMemcpy(st.trk.id, f->name, 9);
   st.trk.id[9] = 0;
   st.trk_pid = f->pid;
+  st.trk_appid = f->appid;
   st.trk_in_front = 1;
+  st.stay = 0;
   st.t_left = 0;
   log_line("tracking %s pid=0x%X", st.trk.id, (unsigned)st.trk_pid);
 }
@@ -684,6 +1176,17 @@ static void step(SceUInt64 t, const Front *f, const Input *in) {
   if (cfg.skip_button && (in->held & cfg.skip_button) && !game)
     st.t_skip = t;
 
+  /* LiveArea hidden: PS shows it and, before the open request, also cancels
+   * the return. A press or touch shows it too (and cancels below, in GONE,
+   * when input_cancels is on). */
+  if (hide_poll() & RTL_HIDE_BY_PS) {
+    if (st.state == GONE)
+      cancel("PS pressed while LiveArea was hidden");
+  } else if (hide.active && elapsed(hide.t_on) > INPUT_GRACE_MS && !game &&
+             (in->pressed || in->touched) && !(st.state == GONE && cfg.input_cancels)) {
+    hide_stop("button or touch");
+  }
+
   switch (st.state) {
   case IDLE:
     if (!cfg.nlaunchers)
@@ -697,16 +1200,46 @@ static void step(SceUInt64 t, const Front *f, const Input *in) {
       st.cand.id[9] = 0;
       st.t_cand = t;
       log_line("%s exited while in front", st.cand.id);
+      hide_show(RTL_HIDE_MAX_MS, st.prev.pid, "a launcher is starting a game");
+      hide.created_seen = 0;
+      st.cand_req = 0;
+      if (hide.ver >= RTL_HIDE_LAUNCH_VER && cfg.hide_livearea) {
+        st.cand_req = rtlHideLaunched() > 0;
+        if (st.cand_req) {
+          requester_note(&st.cand);
+          log_line("%s asked to launch an app: a launch", st.cand.id);
+        } else if (tid_in(requesters, nrequesters, st.cand.id)) {
+          log_line("%s exited without asking to launch: it quit", st.cand.id);
+          st.cand.id[0] = 0;
+          hide_stop("the launcher quit");
+        } else {
+          log_line("%s: no launch request seen (timed rules)", st.cand.id);
+        }
+      }
     }
     if (st.cand.id[0]) {
-      if (elapsed(st.t_cand) > cfg.launch_window_ms) {
-        log_line("nothing started within %u ms of %s exiting", cfg.launch_window_ms, st.cand.id);
+      int sure = st.cand_req || hide.created_seen;
+      if (hide.active && !game && hide.ver >= RTL_HIDE_CREATED_VER && !hide.created_seen) {
+        int c = rtlHideCreated();
+        if (c > 0) {
+          hide.created_seen = 1;
+          log_line("hide-livearea: a process started %d ms after %s exited", c - 1, st.cand.id);
+        } else if (c == 0 && !st.cand_req && elapsed(st.t_cand) > HIDE_NO_PROCESS_MS) {
+          hide_stop("no process started: the launcher quit");
+        }
+      }
+      if (hide.active && !game && !sure && elapsed(st.t_cand) > HIDE_LAUNCH_GIVEUP_MS)
+        hide_stop("no game started");
+      unsigned window = sure ? LAUNCH_SURE_MAX_MS : cfg.launch_window_ms;
+      if (elapsed(st.t_cand) > window) {
+        log_line("nothing started within %u ms of %s exiting", window, st.cand.id);
         st.cand.id[0] = 0;
       } else if (elapsed(st.t_cand) > INPUT_GRACE_MS &&
                  user_input(in, game, "after the launcher exited")) {
         /* the user is on LiveArea: a game now is theirs, not the launcher's */
         log_line("%s: not a launch", st.cand.id);
         st.cand.id[0] = 0;
+        hide_stop("not a launch");
       } else if (game && !tid_eq(&st.cand, f->name)) {
         st.ret_to = st.cand;
         st.cand.id[0] = 0;
@@ -723,9 +1256,19 @@ static void step(SceUInt64 t, const Front *f, const Input *in) {
     }
     if (proc_alive(st.trk_pid, st.trk.id)) {
       int in_front = (f->pid == st.trk_pid);
+      if (in_front && f->appid)
+        st.trk_appid = f->appid;
+      if (in_front && st.stay) { /* back in from LiveArea: closing it returns again */
+        st.stay = 0;
+        log_line("%s is back in front: closing it opens the launcher again", st.trk.id);
+      }
       if (st.trk_in_front && !in_front)
         st.t_left = g_now;
       st.trk_in_front = in_front;
+      break;
+    }
+    if (st.stay) {
+      cancel("closed after LiveArea was chosen in the PS menu");
       break;
     }
     st.died_in_front = st.trk_in_front;
@@ -736,7 +1279,15 @@ static void step(SceUInt64 t, const Front *f, const Input *in) {
              st.trk_in_front ? "was in front"
              : st.gone_in_front ? "had just left the front" : "was suspended",
              st.wait_ms);
+    /* the check above can stall while the process dies: the wait starts
+     * when it ended (a stale time cut RetroArch's restart wait to 0.25 s) */
+    g_now = now_ms();
     set_state(GONE, "tracked process gone");
+    {
+      SceUInt64 since = g_now > cfg.skip_lookback_ms ? g_now - cfg.skip_lookback_ms : 0;
+      if (!(st.t_skip && st.t_skip >= since))
+        hide_show(st.wait_ms + HIDE_UNTIL_OPEN_MS, st.trk_pid, "game closed");
+    }
     /* a successor may already be in front: handle it in this poll */
     __attribute__((fallthrough));
   case GONE:
@@ -745,10 +1296,12 @@ static void step(SceUInt64 t, const Front *f, const Input *in) {
       SceUID pid = title_pid(st.trk.id);
       if (pid && pid != st.trk_pid) {
         st.trk_pid = pid;
+        st.trk_appid = f->pid == pid ? f->appid : 0;
         st.trk_in_front = (f->pid == pid);
         st.t_left = g_now;
         log_line("tracking %s pid=0x%X (restarted)", st.trk.id, (unsigned)pid);
         set_state(ARMED, "the same title started again");
+        hide_stop("the game is restarting");
         break;
       }
     }
@@ -758,6 +1311,7 @@ static void step(SceUInt64 t, const Front *f, const Input *in) {
       } else if (st.died_in_front) {
         track(f); /* a chain: one title opening the next while in front */
         set_state(ARMED, "next title of the same launch");
+        hide_stop("the next title started");
       } else {
         cancel(st.died_in_front ? "an unexpected title started" : "another game was started from LiveArea");
       }
@@ -777,12 +1331,42 @@ static void step(SceUInt64 t, const Front *f, const Input *in) {
       Tid target = st.ret_to, closed = st.trk;
       set_state(IDLE, "everything closed");
       /* 0x20000: VitaDeck's flags; opened the launcher in every return test */
+      if (hide.active)
+        hide_show(RTL_HIDE_MAX_MS, st.trk_pid, "opening the launcher");
       open_title(target.id, 0x20000, closed.id, "return");
     }
     break;
   }
   st.prev = *f;
+
+  /* What the kernel plugin should watch, for hiding without poll delay: a
+   * launcher in front (it exits when it starts a game), or the tracked game
+   * (unless the skip button says stay on LiveArea). */
+  SceUID w = 0;
+  unsigned wms = 0;
+  if (st.state == IDLE && game && cfg.nlaunchers && tid_in(cfg.launchers, cfg.nlaunchers, f->name)) {
+    w = f->pid;
+    wms = RTL_HIDE_MAX_MS;
+  } else if (st.state == ARMED && !st.stay) {
+    SceUInt64 since = g_now > cfg.skip_lookback_ms ? g_now - cfg.skip_lookback_ms : 0;
+    if (!(st.t_skip && st.t_skip >= since)) {
+      w = st.trk_pid;
+      wms = (cfg.return_delay_ms > RESTART_MIN_MS ? cfg.return_delay_ms : RESTART_MIN_MS) + HIDE_UNTIL_OPEN_MS;
+    }
+  }
+  hide_watch(w, wms);
+  close_ms = wms;
+  close_target = st.state == ARMED ? w : 0;
+  close_absorb();
+  menu_step();
+#if defined(RTL_AUDIO_PROBE) && !defined(RTL_HOST_TEST)
+  ap_report();
+#endif
 }
+
+#if defined(RTL_FONT_PROBE) && !defined(RTL_HOST_TEST)
+#include "font_probe.c"
+#endif
 
 static int worker(SceSize args, void *argp) {
   (void)args;
@@ -810,6 +1394,10 @@ static int worker(SceSize args, void *argp) {
   g_log_bytes = 0;
   g_log_ready = 1;
   log_line("ReturnToLauncher %s started", RTL_VERSION);
+#ifndef RTL_HOST_TEST
+  if (ls_report[0])
+    log_line("%s", ls_report);
+#endif
   if (g_pending_len) { /* lines from before the log was ready */
     SceUID fd = sceIoOpen(LOG, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_APPEND, 0666);
     if (fd >= 0) {
@@ -832,6 +1420,14 @@ static int worker(SceSize args, void *argp) {
     }
   }
   config_load(1);
+  hide_init();
+#ifndef RTL_HOST_TEST
+  if (hide.ver)
+    close_hooks_install();
+#ifdef RTL_AUDIO_PROBE
+  ap_install();
+#endif
+#endif
 
   sceClibMemset(&st, 0, sizeof(st));
   st.state = IDLE;
@@ -851,13 +1447,25 @@ static int worker(SceSize args, void *argp) {
     front_get(&f);
     Input inp;
     input_read(&inp);
+    /* the reads above can stall while a process is dying (1.3 s seen on
+     * hardware): time the step from after them */
+    t = now_ms();
     autoboot_poll(t, &f, inp.held); /* if NPXS10079 shows after START_DELAY_US */
     if (!cfg.enabled) {
+      hide_stop("plugin switched off");
+      hide_watch(0, 0);
       st.state = IDLE;
       st.cand.id[0] = 0;
     } else {
       step(t, &f, &inp);
     }
+#if defined(RTL_FONT_PROBE) && !defined(RTL_HOST_TEST)
+    static int fp_done;
+    if (!fp_done && t - ab.t0 >= 40000) {
+      fp_done = 1;
+      font_probe();
+    }
+#endif
     sceKernelDelayThread(POLL_US);
   }
   return 0;
@@ -873,6 +1481,13 @@ int module_start(SceSize argc, const void *args) {
   /* Read-only checks and the thread only: no file writes here. */
   if (exists(OFF_FILE))
     return SCE_KERNEL_START_SUCCESS;
+#ifndef RTL_HOST_TEST
+  /* the lock screen setting: now, before SceShell shows it at boot (a
+   * read of config.txt; the worker reads it again later) */
+  if (config_load(0) && cfg.enabled)
+    ls_apply(cfg.lockscreen);
+  boot_quiet_start(); /* uses the config just read */
+#endif
   g_thread = sceKernelCreateThread("return_to_launcher", worker, 0xA0, STACK_SIZE, 0, 0, NULL);
   if (g_thread >= 0 && sceKernelStartThread(g_thread, 0, NULL) < 0) {
     sceKernelDeleteThread(g_thread);
@@ -890,5 +1505,12 @@ int module_stop(SceSize argc, const void *args) {
     sceKernelWaitThreadEnd(g_thread, NULL, &timeout);
     sceKernelDeleteThread(g_thread);
   }
+#ifndef RTL_HOST_TEST
+  close_hooks_release();
+  ls_release();
+#ifdef RTL_AUDIO_PROBE
+  ap_release_hooks();
+#endif
+#endif
   return SCE_KERNEL_STOP_SUCCESS;
 }

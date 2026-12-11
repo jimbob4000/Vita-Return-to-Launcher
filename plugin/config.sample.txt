@@ -9,6 +9,13 @@
 #                   (UP DOWN LEFT RIGHT L R SELECT START TRIANGLE CIRCLE CROSS SQUARE NONE)
 # input_cancels     1 = a touch or press on LiveArea also stays on LiveArea
 # return_delay_ms   wait (ms) after you close a game, before the launcher opens
+# hide_livearea     1 = black screen instead of LiveArea while a game starts or
+#                   closes (needs return-to-launcher-hide-livearea.skprx)
+# ps_menu           1 = PS in a game your launcher started shows Resume / Quit /
+#                   LiveArea instead of LiveArea (needs the same plugin)
+# lockscreen        system = as the Vita does, boot = skip it when the Vita
+#                   starts, never = skip it at start and on wake. Skipping it
+#                   skips the passcode too. Applies after a restart.
 
 enabled=1
 launchers=
@@ -16,3 +23,6 @@ autoboot=
 skip_button=UP
 input_cancels=1
 return_delay_ms=1000
+hide_livearea=1
+ps_menu=1
+lockscreen=system

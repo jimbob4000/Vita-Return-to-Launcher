@@ -28,6 +28,7 @@
 #error "APP_VERSION comes from the VERSION file: build with build.sh"
 #endif
 #define DEFAULT_PLUGIN "ur0:tai/return-to-launcher.suprx"
+#define DEFAULT_KPLUGIN "ur0:tai/return-to-launcher-hide-livearea.skprx"
 
 #define DATA_DIR   "ux0:data/ReturnToLauncher"
 #define CONFIG     DATA_DIR "/config.txt"
@@ -36,6 +37,7 @@
 #define TEST_FLAG  DATA_DIR "/companion_test"
 #define TEST_DIR   DATA_DIR "/taitest"
 #define BUNDLED    "app0:return-to-launcher.suprx"
+#define BUNDLED_K  "app0:return-to-launcher-hide-livearea.skprx"
 
 /* ------------------------------------------------------------- drawing */
 
@@ -338,6 +340,7 @@ static int write_safe(const char *path, const void *buf, size_t n) {
 static int test_mode;
 static char tai_path[128];     /* the tai config taiHEN uses */
 static char plugin_path[128];  /* where the plugin file goes */
+static char kplugin_path[128]; /* where the hide-livearea kernel plugin goes */
 static int reboot_needed;
 
 static Settings saved;         /* as in config.txt */
@@ -354,19 +357,45 @@ static struct {
   char running[16];    /* plugin.ver: the version that last started */
   int newer;           /* running is newer than this app's plugin */
   const char *other_autoboot;
+  int nolockscreen;    /* TheFloW's NoLockScreen is loaded */
   int tai_ok;          /* the tai config could be read */
+  int k_in_config;     /* the kernel plugin's line under *KERNEL */
+  int k_elsewhere;     /* its active line in another section */
+  int kfile;           /* as file, for the kernel plugin */
 } st;
+
+/* The kernel plugin is wanted: it does the black screen and the PS menu
+ * (both Off leaves it alone). */
+static int k_wanted(void) { return saved.hide_livearea || saved.ps_menu; }
+
+/* Something Update would do: a file differs, or the kernel line is missing. */
+static int update_due(void) {
+  return st.file != 1 || (k_wanted() && (st.kfile != 1 || !st.k_in_config));
+}
 
 static void find_paths(void) {
   test_mode = exists(TEST_FLAG);
   if (test_mode) {
     snprintf(tai_path, sizeof(tai_path), "%s/config.txt", TEST_DIR);
     snprintf(plugin_path, sizeof(plugin_path), "%s/return-to-launcher.suprx", TEST_DIR);
+    snprintf(kplugin_path, sizeof(kplugin_path), "%s/return-to-launcher-hide-livearea.skprx", TEST_DIR);
   } else {
     snprintf(tai_path, sizeof(tai_path), "%s",
              exists("ux0:tai/config.txt") ? "ux0:tai/config.txt" : "ur0:tai/config.txt");
     snprintf(plugin_path, sizeof(plugin_path), "%s", DEFAULT_PLUGIN);
+    snprintf(kplugin_path, sizeof(kplugin_path), "%s", DEFAULT_KPLUGIN);
   }
+}
+
+/* 0 missing, 1 the same as the app's copy, 2 different. */
+static int file_state(const char *bundled, const char *path) {
+  size_t bn, pn;
+  char *b = read_file(bundled, 1 << 20, &bn);
+  char *p = read_file(path, 1 << 20, &pn);
+  int r = !p ? 0 : (b && bn == pn && memcmp(b, p, bn) == 0) ? 1 : 2;
+  free(b);
+  free(p);
+  return r;
 }
 
 static void load_settings(void) {
@@ -377,8 +406,10 @@ static void load_settings(void) {
 
 static void refresh_status(void) {
   memset(&st, 0, sizeof(st));
-  if (!test_mode)
+  if (!test_mode) {
     snprintf(plugin_path, sizeof(plugin_path), "%s", DEFAULT_PLUGIN);
+    snprintf(kplugin_path, sizeof(kplugin_path), "%s", DEFAULT_KPLUGIN);
+  }
   size_t n;
   char *t = read_file(tai_path, TAI_MAX_SIZE, &n);
   if (t) {
@@ -388,18 +419,21 @@ static void refresh_status(void) {
     st.in_config = in_main > 0;
     st.elsewhere = active > in_main;
     st.other_autoboot = tai_other_autoboot(t, n);
+    st.nolockscreen = tai_has_nolockscreen(t, n);
     /* installed by hand: use the file that line loads, wherever it is */
     char path[sizeof(plugin_path)];
     if (!test_mode && tai_our_path(t, n, path, sizeof(path)))
       snprintf(plugin_path, sizeof(plugin_path), "%s", path);
+    int ka, kin;
+    tai_count_p(&TAI_KPLUGIN, t, n, &ka, &kin);
+    st.k_in_config = kin > 0;
+    st.k_elsewhere = ka > kin;
+    if (!test_mode && tai_our_path_p(&TAI_KPLUGIN, t, n, path, sizeof(path)))
+      snprintf(kplugin_path, sizeof(kplugin_path), "%s", path);
     free(t);
   }
-  size_t bn, pn;
-  char *b = read_file(BUNDLED, 1 << 20, &bn);
-  char *p = read_file(plugin_path, 1 << 20, &pn);
-  st.file = !p ? 0 : (b && bn == pn && memcmp(b, p, bn) == 0) ? 1 : 2;
-  free(b);
-  free(p);
+  st.file = file_state(BUNDLED, plugin_path);
+  st.kfile = file_state(BUNDLED_K, kplugin_path);
   char *v = read_file(VER_FILE, 64, &n);
   if (v) {
     snprintf(st.running, sizeof(st.running), "%s", v);
@@ -736,28 +770,38 @@ static void picker(int multi) {
 /* ------------------------------------------------------------- settings */
 
 static int set_sel;
+#define NSET 7
 
 static void draw_settings(void) {
   header("Settings", NULL);
-  char v[4][48];
+  char v[NSET][48];
   snprintf(v[0], 48, "%s", edit.enabled ? "On" : "Off");
   snprintf(v[1], 48, "%s", skip_names[edit.skip]);
   snprintf(v[2], 48, "%s", edit.input_cancels ? "On" : "Off");
   snprintf(v[3], 48, "%u ms", edit.return_delay_ms);
-  static const char *const names[4] = {"Plugin", "Skip button (hold while closing a game)",
-                                       "Touch or press on LiveArea cancels", "Wait before the launcher opens"};
-  for (int i = 0; i < 4; i++) {
+  snprintf(v[4], 48, "%s", edit.hide_livearea ? "On" : "Off");
+  static const char *const locks[] = {"Show", "Skip at start", "Never show"};
+  snprintf(v[5], 48, "%s", edit.ps_menu ? "On" : "Off");
+  snprintf(v[6], 48, "%s", locks[edit.lockscreen]);
+  static const char *const names[NSET] = {"Plugin", "Skip button (hold while closing a game)",
+                                          "Touch or press on LiveArea cancels", "Wait before the launcher opens",
+                                          "Hide LiveArea (black screen)", "PS menu in games",
+                                          "Lock screen"};
+  for (int i = 0; i < NSET; i++) {
     int y = LIST_Y + i * ROW_H;
     row_bg(i, set_sel);
     text(34, y + BASE, C_WHITE, TEXT_S, names[i]);
     text(W - 34 - text_w(TEXT_S, v[i]), y + BASE, i == set_sel ? C_WHITE : C_GREY, TEXT_S, v[i]);
   }
-  const char *help[4] = {
+  const char *help[NSET] = {
       "Off: the plugin does nothing (no returns, no autoboot).",
       "Hold it while closing a game to stay on LiveArea.",
       "A touch or button press on LiveArea also keeps you there.",
-      "After you close a game. L / R: 1000 ms steps."};
-  text(34, LIST_Y + 4 * ROW_H + 30, C_GREY, SMALL_S, help[set_sel]);
+      "After you close a game. L / R: 1000 ms steps.",
+      "Black instead of LiveArea while a game starts or closes. PS shows it.",
+      "PS in a game your launcher started: Resume, Quit or Go to LiveArea.",
+      "Skipping it skips the passcode too. Applies after a restart."};
+  text(34, LIST_Y + NSET * ROW_H + 30, C_GREY, SMALL_S, help[set_sel]);
   static const Hint h[] = {{B_LR, "Change"}, {B_TRIANGLE, "Reset"}, {B_CIRCLE, "Save and close"}};
   footer(NULL, h, 3);
 }
@@ -768,9 +812,9 @@ static void settings_screen(void) {
   for (;;) {
     unsigned b = read_pad();
     if (b & SCE_CTRL_UP)
-      set_sel = (set_sel + 3) % 4;
+      set_sel = (set_sel + NSET - 1) % NSET;
     if (b & SCE_CTRL_DOWN)
-      set_sel = (set_sel + 1) % 4;
+      set_sel = (set_sel + 1) % NSET;
     int d = (b & SCE_CTRL_RIGHT) ? 1 : (b & SCE_CTRL_LEFT) ? -1 : 0;
     int big = (b & SCE_CTRL_RTRIGGER) ? 1 : (b & SCE_CTRL_LTRIGGER) ? -1 : 0;
     if (b & SCE_CTRL_CROSS)
@@ -785,6 +829,9 @@ static void settings_screen(void) {
         edit.return_delay_ms = x < 0 ? 0 : x > DELAY_MAX ? DELAY_MAX : (unsigned)x;
         break;
       }
+      case 4: if (d) edit.hide_livearea = !edit.hide_livearea; break;
+      case 5: if (d) edit.ps_menu = !edit.ps_menu; break;
+      case 6: if (d) edit.lockscreen = (edit.lockscreen + d + lock_count) % lock_count; break;
       }
     }
     if (b & SCE_CTRL_TRIANGLE) { /* the defaults; launchers and autoboot stay */
@@ -794,10 +841,25 @@ static void settings_screen(void) {
       edit.skip = d.skip;
       edit.input_cancels = d.input_cancels;
       edit.return_delay_ms = d.return_delay_ms;
+      edit.hide_livearea = d.hide_livearea;
+      edit.lockscreen = d.lockscreen;
+      edit.ps_menu = d.ps_menu;
     }
     if (b & SCE_CTRL_CIRCLE) {
-      if (memcmp(&edit, &saved, sizeof(edit)) != 0)
-        after_save(draw_settings, save_settings(&edit), 0);
+      if (memcmp(&edit, &saved, sizeof(edit)) != 0) {
+        int lock = edit.lockscreen != saved.lockscreen;
+        int ok = save_settings(&edit);
+        if (ok && lock && st.nolockscreen)
+          dialog(draw_settings,
+                 "Saved.\n\nNoLockScreen is installed and skips the lock screen itself.\n"
+                 "For this setting to work, remove nolockscreen.suprx's line from the\n"
+                 "tai config and restart the Vita.",
+                 0);
+        else if (ok && lock)
+          dialog(draw_settings, "Saved.\nThe lock screen setting applies the next time the Vita starts.", 0);
+        else
+          after_save(draw_settings, ok, 0);
+      }
       return;
     }
     frame_begin();
@@ -870,37 +932,68 @@ static void log_screen(void) {
 
 static void draw_main(void);
 
-/* Writes the plugin file; 1 on success. */
-static int copy_plugin(void) {
+/* Writes one bundled file to path; 1 on success. */
+static int copy_file(const char *bundled, const char *path) {
   size_t n;
-  char *b = read_file(BUNDLED, 1 << 20, &n);
+  char *b = read_file(bundled, 1 << 20, &n);
   if (!b)
     return 0;
   if (test_mode)
     sceIoMkdir(TEST_DIR, 0777);
-  int ok = write_safe(plugin_path, b, n);
+  int ok = write_safe(path, b, n);
   free(b);
   return ok;
 }
 
-/* Adds (install=1) or removes our line in the tai config. On a failed
- * check after writing, the backup is put back. msg gets the outcome. */
-static int edit_tai(int install, char *msg, size_t msz) {
+/* Writes the plugin and, if wanted, the kernel plugin; 1 on success. */
+static int copy_plugins(void) {
+  return copy_file(BUNDLED, plugin_path) && (!k_wanted() || copy_file(BUNDLED_K, kplugin_path));
+}
+
+enum { T_MAIN = 1, T_KERNEL = 2 };
+
+/* Adds (install=1) or removes the lines of the plugins in `which` (T_MAIN,
+ * T_KERNEL) in the tai config, in one write. A line already as asked is
+ * left alone. On a failed check after writing, the backup is put back.
+ * msg gets the outcome. */
+static int edit_tai(int install, int which, char *msg, size_t msz) {
   size_t n;
   char *in = read_file(tai_path, TAI_MAX_SIZE, &n);
   if (!in) {
     snprintf(msg, msz, "Could not read %s.", tai_path);
     return 0;
   }
-  size_t cap = n + 256, on = 0;
-  char *out = malloc(cap);
-  int r = !out ? TAI_NO_ROOM
-          : install ? tai_install(in, n, out, cap, &on) : tai_remove(in, n, out, cap, &on);
-  if (r != TAI_OK) {
-    snprintf(msg, msz, "%s\nNothing was changed.", tai_error_text(r));
+  const TaiPlugin *pl[2] = {&TAI_PLUGIN, &TAI_KPLUGIN};
+  size_t cap = n + 512, cur_n = n;
+  char *cur = malloc(cap), *out = malloc(cap);
+  int r = cur && out ? TAI_OK : TAI_NO_ROOM, changed = 0;
+  if (r == TAI_OK)
+    memcpy(cur, in, n);
+  for (int i = 0; i < 2 && r == TAI_OK; i++) {
+    if (!(which & (1 << i)))
+      continue;
+    size_t on = 0;
+    int e = install ? tai_install_p(pl[i], cur, cur_n, out, cap, &on) : tai_remove_p(pl[i], cur, cur_n, out, cap, &on);
+    if (e == TAI_ALREADY || e == TAI_NOT_PRESENT)
+      continue;
+    r = e;
+    if (e == TAI_OK) {
+      char *t = cur;
+      cur = out;
+      out = t;
+      cur_n = on;
+      changed = 1;
+    }
+  }
+  free(out);
+  if (r != TAI_OK || !changed) {
+    if (r != TAI_OK)
+      snprintf(msg, msz, "%s\nNothing was changed.", tai_error_text(r));
+    else
+      snprintf(msg, msz, "%s", tai_error_text(install ? TAI_ALREADY : TAI_NOT_PRESENT));
     free(in);
-    free(out);
-    return r == TAI_ALREADY || r == TAI_NOT_PRESENT;
+    free(cur);
+    return r == TAI_OK;
   }
   char backup[160];
   snprintf(backup, sizeof(backup), "%.*sconfig_rtl_backup.txt",
@@ -908,17 +1001,20 @@ static int edit_tai(int install, char *msg, size_t msz) {
   if (!write_raw(backup, in, n) || !file_equals(backup, in, n)) {
     snprintf(msg, msz, "Could not write the backup %s.\nNothing was changed.", backup);
     free(in);
-    free(out);
+    free(cur);
     return 0;
   }
-  int ok = write_safe(tai_path, out, on);
+  int ok = write_safe(tai_path, cur, cur_n);
   size_t bn;
   char *back = read_file(tai_path, TAI_MAX_SIZE, &bn);
-  int active = 0, in_main = 0;
-  if (back)
-    tai_count(back, bn, &active, &in_main);
-  ok = ok && back && tai_same_except_ours(in, n, back, bn) &&
-       (install ? (in_main == 1 && active == 1) : active == 0);
+  ok = ok && back && tai_same_except_ours(in, n, back, bn);
+  for (int i = 0; i < 2 && ok; i++) {
+    if (!(which & (1 << i)))
+      continue;
+    int active = 0, in_sec = 0;
+    tai_count_p(pl[i], back, bn, &active, &in_sec);
+    ok = install ? (in_sec == 1 && active == 1) : active == 0;
+  }
   if (!ok) {
     int restored = write_safe(tai_path, in, n);
     snprintf(msg, msz, "Writing %s failed its check.\n%s", tai_path,
@@ -928,33 +1024,44 @@ static int edit_tai(int install, char *msg, size_t msz) {
       snprintf(msg + l, msz - l, "\n%s", backup);
     }
   } else {
-    snprintf(msg, msz, "%s %s\nBackup: %s", install ? "Installed: added to" : "Removed from", tai_path, backup);
+    snprintf(msg, msz, "%s %s\nBackup: %s", install ? "Done: added to" : "Removed from", tai_path, backup);
   }
   free(back);
   free(in);
-  free(out);
+  free(cur);
   return ok;
 }
 
 static void install_plugin(void) {
-  char q[600];
-  snprintf(q, sizeof(q),
-           "Install the plugin (%s)?\n\n"
-           "Copies it to %s and adds one line under *main\n"
-           "in %s (a backup is saved first).\n\n"
-           "Then restart the Vita. If it does not start properly,\n"
-           "hold L while powering on to start without plugins.",
-           APP_VERSION, plugin_path, tai_path);
+  char q[800];
+  if (k_wanted())
+    snprintf(q, sizeof(q),
+             "Install the plugin (%s)?\n\n"
+             "Copies return-to-launcher.suprx and its black-screen\n"
+             "kernel plugin, return-to-launcher-hide-livearea.skprx,\n"
+             "to ur0:tai, and adds one line for each (under *main and\n"
+             "*KERNEL) in %s. A backup is saved first.\n\n"
+             "Then restart the Vita. If it does not start properly,\n"
+             "hold L while powering on to start without plugins.",
+             APP_VERSION, tai_path);
+  else
+    snprintf(q, sizeof(q),
+             "Install the plugin (%s)?\n\n"
+             "Copies it to %s and adds one line under *main\n"
+             "in %s (a backup is saved first).\n\n"
+             "Then restart the Vita. If it does not start properly,\n"
+             "hold L while powering on to start without plugins.",
+             APP_VERSION, plugin_path, tai_path);
   if (!dialog(draw_main, q, 1))
     return;
   busy("Installing...");
-  if (!copy_plugin()) {
-    dialog(draw_main, "Could not copy the plugin file.\nNothing else was changed.", 0);
+  if (!copy_plugins()) {
+    dialog(draw_main, "Could not copy the plugin files.\nThe tai config was not changed.", 0);
     refresh_status();
     return;
   }
   char msg[512];
-  int ok = edit_tai(1, msg, sizeof(msg));
+  int ok = edit_tai(1, T_MAIN | (k_wanted() ? T_KERNEL : 0), msg, sizeof(msg));
   refresh_status();
   if (ok)
     reboot_needed = 1;
@@ -965,10 +1072,12 @@ static void install_plugin(void) {
   dialog(draw_main, m2, 0);
 }
 
-/* Copies this app's plugin over the installed file (missing, older or
- * newer); the tai config is not changed. at_start: offered on opening. */
+/* Copies this app's plugins over the installed files (missing, older or
+ * newer), and adds the kernel plugin's line if it is wanted and missing.
+ * at_start: offered on opening. */
 static void update_plugin(int at_start) {
-  char q[400], from[48];
+  char q[600], from[48];
+  int add_k = k_wanted() && !st.k_in_config;
   snprintf(from, sizeof(from), "%s", st.running[0] ? st.running : "an older version");
   if (st.file == 0)
     snprintf(q, sizeof(q), "The plugin file is missing.\nCopy this app's plugin (%s) to\n%s?", APP_VERSION,
@@ -976,35 +1085,52 @@ static void update_plugin(int at_start) {
   else if (st.newer)
     snprintf(q, sizeof(q), "Replace the installed plugin (%s) with\nthis app's older %s?\n%s", st.running,
              APP_VERSION, plugin_path);
+  else if (st.file == 1 && add_k)
+    snprintf(q, sizeof(q), "Add the black-screen kernel plugin?\n\nCopies it to %s\nand adds its line under *KERNEL in %s\n"
+             "(a backup is saved first).", kplugin_path, tai_path);
+  else if (st.file == 1)
+    snprintf(q, sizeof(q), "Update the black-screen kernel plugin?\n%s", kplugin_path);
   else
     snprintf(q, sizeof(q), "%sUpdate the plugin from %s to %s?\n%s",
              at_start ? "This app has a newer plugin.\n\n" : "", from, APP_VERSION, plugin_path);
   size_t l = strlen(q);
-  snprintf(q + l, sizeof(q) - l, "\n\nThe tai config is not changed.");
+  if (add_k && st.file != 1)
+    snprintf(q + l, sizeof(q) - l,
+             "\n\nAlso adds the black-screen kernel plugin\n(%s)\nand its line under *KERNEL in the tai config\n"
+             "(a backup is saved first).", kplugin_path);
+  else if (!add_k)
+    snprintf(q + l, sizeof(q) - l, "\n\nThe tai config is not changed.");
   if (!dialog(draw_main, q, 1))
     return;
   busy("Updating...");
-  int ok = copy_plugin();
+  int ok = copy_plugins();
+  char msg[512] = "";
+  if (ok && add_k)
+    ok = edit_tai(1, T_KERNEL, msg, sizeof(msg));
   refresh_status();
   if (ok)
     reboot_needed = 1;
-  char m[200];
-  snprintf(m, sizeof(m), ok ? "Done. Restart the Vita to use %s." : "Could not write the plugin file:\n%s",
-           ok ? APP_VERSION : plugin_path);
+  char m[700];
+  if (ok)
+    snprintf(m, sizeof(m), "%s%sDone. Restart the Vita to use %s.", msg, msg[0] ? "\n" : "", APP_VERSION);
+  else if (msg[0])
+    snprintf(m, sizeof(m), "%s", msg);
+  else
+    snprintf(m, sizeof(m), "Could not write the plugin files:\n%s", plugin_path);
   dialog(draw_main, m, 0);
 }
 
 static void remove_plugin(void) {
   char q[400];
   snprintf(q, sizeof(q),
-           "Remove the plugin?\n\nRemoves its line from %s\n(a backup is saved first). The plugin file and your\n"
-           "settings stay, so Install puts it back.",
+           "Remove the plugin?\n\nRemoves its lines from %s\n(a backup is saved first). The plugin files and\n"
+           "your settings stay, so Install puts it back.",
            tai_path);
   if (!dialog(draw_main, q, 1))
     return;
   busy("Removing...");
   char msg[512];
-  int ok = edit_tai(0, msg, sizeof(msg));
+  int ok = edit_tai(0, T_MAIN | T_KERNEL, msg, sizeof(msg));
   refresh_status();
   if (ok)
     reboot_needed = 1;
@@ -1025,7 +1151,7 @@ static void build_menu(void) {
   menu[nmenu++] = M_SETTINGS;
   if (!st.in_config)
     menu[nmenu++] = M_INSTALL;
-  else if (st.file != 1 && !reboot_needed)
+  else if (update_due() && !reboot_needed)
     menu[nmenu++] = M_UPDATE;
   if (st.in_config)
     menu[nmenu++] = M_REMOVE;
@@ -1080,11 +1206,20 @@ static void draw_main(void) {
       break;
     case M_SETTINGS:
       label = "Settings";
-      snprintf(v, sizeof(v), "%s, wait %u ms", saved.enabled ? "On" : "Off", saved.return_delay_ms);
+      if (!saved.enabled) {
+        snprintf(v, sizeof(v), "Off");
+      } else { /* the main settings, short */
+        static const char *const lock[] = {"", ", lock screen on wake only", ", no lock screen"};
+        snprintf(v, sizeof(v), "On, wait %u ms%s%s%s", saved.return_delay_ms,
+                 saved.hide_livearea ? ", black screen" : "", saved.ps_menu ? ", PS menu" : "",
+                 lock[saved.lockscreen]);
+      }
       break;
     case M_INSTALL: label = "Install plugin"; break;
     case M_UPDATE:
-      label = st.file == 0 ? "Copy plugin file" : st.newer ? "Replace plugin" : "Update plugin";
+      label = st.file == 0 ? "Copy plugin file" : st.newer ? "Replace plugin"
+            : st.file == 1 ? (st.k_in_config ? "Update black-screen plugin" : "Add black-screen plugin")
+            : "Update plugin";
       if (st.file == 2 && st.running[0])
         snprintf(v, sizeof(v), "%s  >  %s", st.running, APP_VERSION);
       else
@@ -1115,6 +1250,10 @@ static void draw_main(void) {
   } else if (st.in_config && st.file == 2 && st.newer) {
     dot = C_GREEN;
     snprintf(s, sizeof(s), "Installed and running (%s, newer than this app's)", st.running);
+  } else if (st.in_config && st.file == 1 && update_due()) {
+    dot = C_YELLOW;
+    snprintf(s, sizeof(s), st.k_in_config ? "The black-screen plugin needs updating"
+                                          : "The black-screen plugin is not installed");
   } else if (st.in_config && st.file == 2) {
     dot = C_YELLOW;
     snprintf(s, sizeof(s), "Update available: %s  >  %s", st.running[0] ? st.running : "older", APP_VERSION);
@@ -1137,6 +1276,11 @@ static void draw_main(void) {
     text(56, y, C_GREY, SMALL_S, fit(plugin_path, SMALL_S, W - 80));
   }
   y += 32;
+  if (st.k_elsewhere) {
+    text(34, y, C_YELLOW, SMALL_S,
+         fit("The black-screen plugin is listed outside *KERNEL in the tai config.", SMALL_S, W - 60));
+    y += 28;
+  }
   if (st.elsewhere) {
     text(34, y, C_YELLOW, SMALL_S, fit("The plugin is also listed outside *main in the tai config.", SMALL_S, W - 60));
     y += 28;
@@ -1167,7 +1311,8 @@ int main(void) {
   refresh_status();
   load_apps(); /* names for the main menu */
   /* a new VPK brings a new plugin: offer it once, on opening */
-  if (st.tai_ok && st.in_config && (st.file == 0 || (st.file == 2 && !st.newer))) {
+  if (st.tai_ok && st.in_config && (st.file == 0 || (st.file == 2 && !st.newer) ||
+                                    (k_wanted() && st.kfile == 2 && st.k_in_config))) {
     build_menu();
     update_plugin(1);
   }

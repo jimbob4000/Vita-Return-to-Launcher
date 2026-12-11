@@ -19,7 +19,10 @@ You can also install the standalone plugin by hand and edit its settings file yo
 - You can select multiple launchers, and return to the one that started the game.
 - Stay on LiveArea by interacting with it before the launcher reopens: hold the skip button (D-pad Up by default), or touch or press anything on LiveArea.
 - Autoboot a launcher app when the Vita starts up.
-- Hooks nothing: it only watches which app is in front.
+- Black screen instead of LiveArea, with LiveArea's sounds and theme music muted, while a game starts from your launcher, and from closing the game until the launcher is back on screen.
+- A PS menu in games your launcher started: Resume game, Quit game or Go to LiveArea, over the game's picture.
+- A quiet start-up into your autoboot app: no LiveArea page or start-up sounds.
+- Skip the lock screen at start-up, or always.
 
 Requires HENkaku/taiHEN. Tested on firmware 3.65.
 
@@ -27,13 +30,16 @@ Requires HENkaku/taiHEN. Tested on firmware 3.65.
 
 - **It isn't a LiveArea replacement.** The Vita's LiveArea and home screen work as normal; the plugin only opens your launcher again after a game you started from it closes.
 - **The launcher is restarted, not resumed.** Launchers close themselves to start a game, so there's nothing to go back to: the launcher starts again from the beginning, as if you'd opened it from its bubble. Anything it remembers, such as the last game you picked, depends on the launcher.
+- **The black screen** comes from a small kernel plugin, `return-to-launcher-hide-livearea.skprx`, which hides LiveArea's layer of the screen and mutes LiveArea's own sounds while it does, and nothing else: games, apps and music play as normal. Press **PS** to see LiveArea at any time. A touch during the black screen doesn't cancel the return when `return_delay_ms` is `0`, because the launcher is already opening; with a wait above 0, a touch or press during the wait still keeps you on LiveArea. Turn it off with **Hide LiveArea** in the app's settings, or `hide_livearea=0`.
+- **The PS menu** also comes from the kernel plugin, and only appears in games your launcher started; elsewhere PS works as normal. A long PS press still opens the quick menu. Turn it off with **PS menu in games**, or `ps_menu=0`.
+- **Skipping the lock screen skips the passcode too.** It changes LiveArea in memory, only on firmware it knows (3.60–3.73), after checking the code it replaces. Remove TheFloW's NoLockScreen first: with both installed, NoLockScreen wins and this setting does nothing.
 - **Use one launcher plugin at a time.** Remove other plugins that reopen a launcher after a game, such as [vita-auto-launcher](https://github.com/rnikoopour/vita-auto-launcher), Pocket Shelf's return plugin or VitaDeck's vdreturn: two plugins opening a launcher at once can freeze LiveArea. Start-up-only plugins like AutoBoot are fine; Open at startup turns itself off while one is installed.
 - **AI notice:** The app and plugin were written by Claude (Anthropic) and tested on a real PS Vita.
 
 ## Install with the app (recommended)
 
 1. Install `ReturnToLauncher-x.y.z.vpk` with VitaShell or any VPK installer.
-2. Open **Return to Launcher** and choose **Install plugin**. It copies the plugin to `ur0:tai/return-to-launcher.suprx` and adds one line under `*main` in your tai config. A backup, `config_rtl_backup.txt`, is saved next to the tai config first.
+2. Open **Return to Launcher** and choose **Install plugin**. It copies the plugin to `ur0:tai/return-to-launcher.suprx` and the black-screen kernel plugin to `ur0:tai/return-to-launcher-hide-livearea.skprx`, and adds one line for each in your tai config: under `*main` and under `*KERNEL`. A backup, `config_rtl_backup.txt`, is saved next to the tai config first.
 3. Choose your **Launchers**, and an app for **Open at startup** if you want one.
 4. Restart the Vita.
 
@@ -47,12 +53,18 @@ In the app's lists, Cross selects, Triangle resets to the default and Circle sav
    *main
    ur0:tai/return-to-launcher.suprx
    ```
+   For the black screen, also copy `return-to-launcher-hide-livearea.skprx` to `ur0:tai/` and add it under `*KERNEL` (anywhere in that section):
+   ```
+   *KERNEL
+   ur0:tai/return-to-launcher-hide-livearea.skprx
+   ```
+   The plugin works without it; LiveArea then shows while games start and close.
 3. Restart the Vita. About 20 s after start-up the plugin writes `ux0:data/ReturnToLauncher/config.txt` with the default settings and a short guide.
 4. Set `launchers=` to your launchers' title IDs, e.g. `launchers=RETROFLOW,HXLC00001`.
 
 **The settings file** (`ux0:data/ReturnToLauncher/config.txt`) is created automatically the first time the plugin runs. The top of the file explains each setting; your settings are at the bottom. Edit it with VitaShell's text editor, or copy it to a computer over FTP or USB. The plugin rereads it every 30 s, so there's no need to restart (except for `autoboot=`). If you delete it, the plugin writes a fresh one with the defaults at the next start.
 
-The app also works with a plugin installed by hand: it finds the line under `*main` and uses the file it points to, and it edits the same settings file.
+The app also works with a plugin installed by hand: it finds the lines under `*main` and `*KERNEL` and uses the files they point to, and it edits the same settings file.
 
 ## Settings
 
@@ -64,18 +76,21 @@ The app also works with a plugin installed by hand: it finds the line under `*ma
 | `skip_button` | `UP` | Hold it on LiveArea when closing a game to stay there |
 | `input_cancels` | `1` | A touch or button press on LiveArea also keeps you there |
 | `return_delay_ms` | `1000` | Wait after you close a game before the launcher opens (0–30000) |
+| `hide_livearea` | `1` | Black screen instead of LiveArea while a game starts or closes, and a quiet start-up with autoboot (needs the kernel plugin) |
+| `ps_menu` | `1` | PS in a game your launcher started shows Resume / Quit / LiveArea (needs the kernel plugin) |
+| `lockscreen` | `system` | `boot`: skip the lock screen at start-up; `never`: also on wake. Applies after a restart |
 
 More detail: [plugin/README.md](plugin/README.md).
 
 ## Updating
 
-- **With the app:** install the new VPK and open the app. If its plugin is newer than the installed one, it offers to update it (only the plugin file is replaced). Then restart the Vita.
-- **By hand:** replace `return-to-launcher.suprx` and restart the Vita.
+- **With the app:** install the new VPK and open the app. If its plugin is newer than the installed one, it offers to update it: the plugin files are replaced, and coming from 1.0.0 the kernel plugin's line is added under `*KERNEL` (with a backup). Then restart the Vita.
+- **By hand:** replace `return-to-launcher.suprx` (and `return-to-launcher-hide-livearea.skprx`, added as above) and restart the Vita.
 
 ## Removing
 
-- **With the app:** choose **Remove plugin**, which removes its line from the tai config (with a backup), then restart.
-- **By hand:** delete the line under `*main` and restart.
+- **With the app:** choose **Remove plugin**, which removes both lines from the tai config (with a backup), then restart.
+- **By hand:** delete the line under `*main` (and the one under `*KERNEL`) and restart.
 
 If the Vita ever doesn't start properly, hold **L** while powering on to start without plugins, or create `ux0:data/ReturnToLauncher/off` to switch the plugin off at the next start.
 
@@ -88,8 +103,9 @@ The plugin and the app share one version, set in the `VERSION` file (`MAJOR.MINO
 Needs [VitaSDK](https://vitasdk.org) with `$VITASDK` set.
 
 ```
-./release.sh                  # tests, then dist/: the VPK, the plugin, config.sample.txt, licences
+./release.sh                  # tests, then dist/: the VPK, both plugins, config.sample.txt, licences
 make -C plugin                # the plugin only: plugin/build/return-to-launcher.suprx
+make -C hide-livearea         # the kernel plugin: hide-livearea/build/return-to-launcher-hide-livearea.skprx
 companion/build.sh            # the app: companion/build-vita/ReturnToLauncher.vpk
 make -C plugin/test           # plugin replay tests (macOS or Linux)
 make -C companion/test        # app tests: tai config edits, settings, app list
@@ -104,11 +120,13 @@ make -C companion/test        # app tests: tai config edits, settings, app list
 **Ideas and research** (no code copied)
 - [Pocket Shelf](https://github.com/fthdgn-gh/pocket-shelf)'s return plugin by fthdgn and [VitaDeck](https://github.com/LuckyISlevin/VitaDeck)'s vdreturn by LuckyISlevin: launch flags, retrying a launch, start-up timing.
 - [AutoBoot](https://github.com/Rinnegatamante/AutoBoot) by Rinnegatamante: the method used to open an app at start-up.
+- [vita-auto-launcher](https://github.com/rnikoopour/vita-auto-launcher) by rnikoopour: the idea of a black screen while games start and close.
+- [NoLockScreen](https://github.com/TheOfficialFloW/VitaTweaks) by TheFloW: where LiveArea checks for the lock screen, and the instruction that skips it (see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)).
 - [RetroFlow](https://github.com/jimbob4000/RetroFlow-Launcher): the rules for which apps the app lists.
 
 **Artwork**
 - App icon: "rocket_launch" and "settings" from Google's [Material Symbols](https://fonts.google.com/icons), combined (Apache License 2.0).
-- Text uses the Vita's own system font.
+- Text uses the Vita's own system fonts, in the app and in the PS menu.
 
 **Runs on** [taiHEN](https://github.com/yifanlu/taiHEN) and HENkaku by Team molecule.
 
