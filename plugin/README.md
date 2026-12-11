@@ -41,7 +41,7 @@ The plugin only calls the kernel plugin after checking it is loaded, and only ca
 
 ## The PS menu (`ps_menu=1`)
 
-While a game your launcher started is in front, a short PS press shows our menu instead of LiveArea: Resume game, Quit game, Go to LiveArea, over the game's last frame (blurred), with the game's icon and name. The kernel plugin draws it and reads the keys (d-pad, left stick, touch; the system's confirm button chooses, the other resumes, △ quits; 30 s without input goes to LiveArea). The plugin draws the icon (`icon0.png`), the name (`param.sfo`, in the Vita's language) and the labels with the Vita's own fonts, once per game, and carries out the choice: Quit closes the game the way LiveArea does, so the usual return follows.
+While a game your launcher started is in front, or still starting (a loading picture LiveArea shows before the game draws), a short PS press shows our menu instead of LiveArea: Resume game, Quit game, Go to LiveArea, over the game's last frame (blurred), with the game's icon and name. The kernel plugin draws it and reads the keys (d-pad, left stick, touch; the system's confirm button chooses, the other resumes, △ quits; 30 s without input goes to LiveArea). The plugin draws the icon (`icon0.png`), the name (`param.sfo`, in the Vita's language) and the labels with the Vita's own fonts, once per game, and carries out the choice: Quit closes the game the way LiveArea does, so the usual return follows.
 
 ## The lock screen (`lockscreen`)
 

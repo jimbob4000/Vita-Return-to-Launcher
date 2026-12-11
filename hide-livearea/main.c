@@ -320,7 +320,7 @@ static int proc_created(SceUID pid, SceProcEventInvokeParam2 *a2, int a3) {
  * launch follows, the launcher stays on screen: only LiveArea's layer is
  * hidden.
  *
- * The hook is on _sceAppMgrLaunchAppByUri (what RetroFlow uses), whose
+ * The hook is on _sceAppMgrLaunchAppByUri (what RetroFlow uses; any launcher that calls it is seen), whose
  * arguments aren't documented: a C hook that forwards a guessed argument
  * list broke every launch on hardware. So the hook is a trampoline that
  * saves r0-r3, notes the request, restores them and jumps on to the real
