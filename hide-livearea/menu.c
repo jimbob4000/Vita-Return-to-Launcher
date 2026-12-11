@@ -77,14 +77,6 @@ static volatile SceUID menu_pid, menu_guid; /* armed game, 0 = off */
 static volatile int game_drew;
 static int menu_flipped;               /* the first screen swap after opening done */
 #define MENU_FLIP_US (100 * 1000)
-#ifdef RTL_FLUSH_CHECK
-static volatile unsigned fc_swaps, fc_errs, fc_pass, fc_null;
-static volatile int fc_err, fc_head, fc_sync, fc_pa_done, fc_pa_ret, fc_pid;
-static volatile uintptr_t fc_pa_shell;
-#endif
-#ifdef RTL_MENU_PROBE
-static volatile unsigned mf_swapped, mf_passed, mf_null, mf_size;
-#endif               /* the armed game has drawn a frame */
 static volatile SceUInt64 menu_cover_until; /* LiveArea hidden until then (0: not) */
 static volatile int menu_on;
 /* After Resume: the menu stays on screen, as it was, until the game draws
@@ -145,14 +137,6 @@ static int menu_frame(int head, int index, const SceDisplayFrameBuf *p, int sync
   }
   if (menu_linger && !on)
     menu_linger = 0; /* the game is back (or the cover timed out) */
-#ifdef RTL_MENU_PROBE
-  if (menu_on && index == SHELL_LAYER && pid == shell_pid) {
-    if (!p)
-      mf_null++;
-    else if (p->width != ML_W || p->height != ML_H)
-      mf_size++;
-  }
-#endif
   if (!(menu_on || menu_linger) || index != SHELL_LAYER || !p || pid != shell_pid || !menu_ready)
     return 0;
   if (p->width != ML_W || p->height != ML_H)
@@ -168,26 +152,7 @@ static int menu_frame(int head, int index, const SceDisplayFrameBuf *p, int sync
   fbp->pitch = ML_W;
   fbp->pixelformat = SCE_DISPLAY_PIXELFORMAT_A8B8G8R8;
   shell_shown = 2;
-#ifdef RTL_MENU_PROBE
-  mf_swapped++;
-#endif
   *ret = TAI_CONTINUE(int, ref, head, index, fbp, sync);
-#ifdef RTL_FLUSH_CHECK
-  if (!fc_pa_done) { /* the menu's address as SceShell's process sees it */
-    fc_pa_done = 1;
-    uintptr_t pa = 0;
-    fc_pa_ret = ksceKernelVAtoPA(menu_front, &pa);
-    fc_pa_shell = pa;
-    fc_pid = pid;
-  }
-  fc_swaps++;
-  if (*ret < 0) {
-    fc_errs++;
-    fc_err = *ret;
-  }
-  fc_head = head;
-  fc_sync = sync;
-#endif
   return 1;
 }
 
@@ -283,7 +248,6 @@ static int (*const mask_tramps[MASK_N])(void) = {rtl_mask_tramp0, rtl_mask_tramp
 static void (*menu_dclean)(void *, unsigned int);
 static int menu_dclean_tried;
 
-static int menu_dclean_calls;
 static void menu_flush(void *p, unsigned len) {
   if (!menu_dclean_tried) {
     menu_dclean_tried = 1;
@@ -295,42 +259,8 @@ static void menu_flush(void *p, unsigned len) {
     return;
   uintptr_t a = (uintptr_t)p & ~(uintptr_t)0x3F, e = ((uintptr_t)p + len + 0x3F) & ~(uintptr_t)0x3F;
   menu_dclean((void *)a, (unsigned int)(e - a));
-  menu_dclean_calls++;
 }
 
-#ifdef RTL_FLUSH_CHECK
-#include <psp2kern/io/fcntl.h>
-/* once, after the menu first opens: was the cache clean found and used?
- * (1.11 test: the menu stays invisible in normal builds) */
-static int menu_dclean_said;
-static SceUInt64 fc_open_t;
-static void menu_flush_report(void) {
-  if (menu_dclean_said || !menu_on) {
-    fc_open_t = 0;
-    return;
-  }
-  if (!fc_open_t)
-    fc_open_t = now_us();
-  if (now_us() - fc_open_t < 2000000)
-    return; /* 2 s after the menu opened */
-  menu_dclean_said = 1;
-  const volatile uint32_t *f = menu_front;
-  char b[320];
-  int n = snprintf(b, sizeof(b),
-                   "check 2: clean %s, called %d; fb %p pa 0x%08X, fb2 %p pa 0x%08X; front %s; in 2 s %u frames swapped, "
-                   "%u errors (last 0x%08X), head %d sync %d; LiveArea's own %u (null %u); px mid %08X; "
-                   "in SceShell (pid 0x%X) front VA -> PA 0x%08X (0x%08X)\n",
-                   menu_dclean ? "found" : "NOT FOUND", menu_dclean_calls, menu_fb, (unsigned)menu_fb_pa, menu_fb2,
-                   (unsigned)menu_fb2_pa, f == menu_fb ? "fb" : f == menu_fb2 ? "fb2" : "?", fc_swaps, fc_errs,
-                   (unsigned)fc_err, fc_head, fc_sync, fc_pass, fc_null, f ? f[(ML_H / 2) * ML_W + ML_W / 2] : 0, (unsigned)fc_pid, (unsigned)fc_pa_shell,
-                   (unsigned)fc_pa_ret);
-  SceUID fd = ksceIoOpen("ux0:data/ReturnToLauncher/kflush.txt", SCE_O_WRONLY | SCE_O_CREAT | SCE_O_APPEND, 0666);
-  if (fd >= 0) {
-    ksceIoWrite(fd, b, n);
-    ksceIoClose(fd);
-  }
-}
-#endif
 
 static int menu_unrle(const unsigned char *rle, unsigned n, unsigned char *out, unsigned bytes) {
   unsigned o = 0;
@@ -553,11 +483,6 @@ static void menu_poll(void) {
       int front = (game_last && (t - app_last_t < MENU_GAME_FRONT_US || t - shell_drew_t >= MENU_SHELL_IDLE_US)) ||
                   (menu_pid && !game_drew);
       ps_down = menu_pid && !on && front ? t : 0;
-#ifdef RTL_MENU_PROBE
-      mp_line("PS: game %d, game drew %u ms ago, LiveArea drew %u ms ago, armed %d, hide %d -> %s",
-              game_last + 2 * !game_drew, (unsigned)((t - app_last_t) / 1000), (unsigned)((t - shell_drew_t) / 1000),
-              menu_pid != 0, on, ps_down ? "menu" : "LiveArea");
-#endif
       menu_pressing = ps_down != 0;
       if (ps_down) { /* the game's frame, while it is surely there; the rest at release */
         SceUInt64 t0 = now_us();

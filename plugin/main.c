@@ -953,164 +953,6 @@ static void close_hooks_release(void) {
 }
 #endif
 
-#if defined(RTL_AUDIO_PROBE) && !defined(RTL_HOST_TEST)
-/* Probe build only (make AUDIO_PROBE=1): how does LiveArea play its sounds?
- * Hooks SceShell's SceAudio imports, passes everything on unchanged, and
- * notes per port when sound (any sample over a small level) starts and
- * stops; the worker logs it. Read-only: nothing is muted. */
-#include <psp2/audioout.h>
-#define AP_PORTS 8
-static struct {
-  volatile int port, type, len, freq, mode, outputs;
-  volatile SceUInt64 loud_since, last_loud;
-  int logged;
-} ap[AP_PORTS];
-static volatile int ap_open_seen, ap_open_type, ap_open_len, ap_open_freq, ap_open_mode, ap_open_ret;
-static volatile int ap_rel_seen, ap_rel_port, ap_vol_seen, ap_vol_port, ap_vol_flag, ap_vol_v0;
-static tai_hook_ref_t ap_ref[4];
-static SceUID ap_hook[4] = {-1, -1, -1, -1};
-
-static int ap_slot(int port) {
-  for (int i = 0; i < AP_PORTS; i++)
-    if (ap[i].port == port && ap[i].outputs)
-      return i;
-  for (int i = 0; i < AP_PORTS; i++)
-    if (!ap[i].outputs) {
-      ap[i].port = port;
-      if (!ap[i].len) { /* opened before the hooks: ask the port */
-        int l = sceAudioOutGetConfig(port, SCE_AUDIO_OUT_CONFIG_TYPE_LEN);
-        int f = sceAudioOutGetConfig(port, SCE_AUDIO_OUT_CONFIG_TYPE_FREQ);
-        int m = sceAudioOutGetConfig(port, SCE_AUDIO_OUT_CONFIG_TYPE_MODE);
-        ap[i].len = l > 0 ? l : 0;
-        ap[i].freq = f;
-        ap[i].mode = m == SCE_AUDIO_OUT_MODE_STEREO;
-        ap[i].type = -1;
-      }
-      return i;
-    }
-  return -1;
-}
-
-static int h_ap_open(int type, int len, int freq, int mode) {
-  int r = TAI_CONTINUE(int, ap_ref[0], type, len, freq, mode);
-  ap_open_type = type;
-  ap_open_len = len;
-  ap_open_freq = freq;
-  ap_open_mode = mode;
-  ap_open_ret = r;
-  ap_open_seen++;
-  if (r >= 0) {
-    int i = ap_slot(r);
-    if (i >= 0) {
-      ap[i].type = type;
-      ap[i].len = len;
-      ap[i].freq = freq;
-      ap[i].mode = mode;
-    }
-  }
-  return r;
-}
-
-static volatile int ap_total;
-static int h_ap_output(int port, const void *buf) {
-  ap_total++;
-  int i = ap_slot(port);
-  if (i >= 0) {
-    ap[i].outputs++;
-    if (buf) {
-      const short *b = buf;
-      int n = ap[i].len ? ap[i].len * (ap[i].mode ? 2 : 1) : 64; /* unknown: the smallest port */
-      int loud = 0;
-      for (int k = 0; k < n && !loud; k++)
-        loud = b[k] > 64 || b[k] < -64;
-      if (loud) {
-        SceUInt64 t = now_ms();
-        if (!ap[i].loud_since)
-          ap[i].loud_since = t;
-        ap[i].last_loud = t;
-      }
-    }
-  }
-  return TAI_CONTINUE(int, ap_ref[1], port, buf);
-}
-
-static int h_ap_release(int port) {
-  ap_rel_port = port;
-  ap_rel_seen++;
-  return TAI_CONTINUE(int, ap_ref[2], port);
-}
-
-static int h_ap_volume(int port, int flag, int *vol) {
-  ap_vol_port = port;
-  ap_vol_flag = flag;
-  ap_vol_v0 = vol ? vol[0] : -1;
-  ap_vol_seen++;
-  return TAI_CONTINUE(int, ap_ref[3], port, flag, vol);
-}
-
-static void ap_install(void) {
-  static const uint32_t nid[4] = {0x5BC341E4, 0x02DB3F5F, 0x69E2E6B5, 0x64167F11};
-  static const void *const fn[4] = {h_ap_open, h_ap_output, h_ap_release, h_ap_volume};
-  char got[5];
-  for (int i = 0; i < 4; i++) {
-    /* export hooks: every caller in SceShell, not only its main module
-     * (the import hooks saw nothing on hardware) */
-    ap_hook[i] = taiHookFunctionExport(&ap_ref[i], "SceAudio", 0x438BB957, nid[i], fn[i]);
-    got[i] = ap_hook[i] >= 0 ? '+' : '-';
-  }
-  got[4] = 0;
-  log_line("audio probe export hooks (open, output, release, volume): %s (first 0x%08X)", got, (unsigned)ap_hook[0]);
-}
-
-static void ap_release_hooks(void) {
-  for (int i = 0; i < 4; i++)
-    if (ap_hook[i] >= 0)
-      taiHookRelease(ap_hook[i], ap_ref[i]);
-}
-
-static void ap_report(void) {
-  static int open_seen, rel_seen, vol_seen;
-  if (ap_open_seen != open_seen) {
-    open_seen = ap_open_seen;
-    log_line("audio: open port type %d len %d freq %d mode %d -> 0x%X", ap_open_type, ap_open_len, ap_open_freq,
-             ap_open_mode, (unsigned)ap_open_ret);
-  }
-  if (ap_rel_seen != rel_seen) {
-    rel_seen = ap_rel_seen;
-    log_line("audio: release port 0x%X", (unsigned)ap_rel_port);
-  }
-  if (ap_vol_seen != vol_seen) {
-    vol_seen = ap_vol_seen;
-    log_line("audio: volume port 0x%X flag 0x%X v0 %d", (unsigned)ap_vol_port, (unsigned)ap_vol_flag, ap_vol_v0);
-  }
-  SceUInt64 t = now_ms();
-  static SceUInt64 t_sum;
-  static int sum_last;
-  if (t - t_sum >= 5000 && ap_total != sum_last) {
-    t_sum = t;
-    sum_last = ap_total;
-    char ports[96];
-    ports[0] = 0;
-    int o = 0;
-    for (int i = 0; i < AP_PORTS && o < 80; i++)
-      if (ap[i].outputs)
-        o += sceClibSnprintf(ports + o, sizeof(ports) - o, " 0x%X:%d", (unsigned)ap[i].port, ap[i].outputs);
-    log_line("audio: %d outputs so far;%s", ap_total, ports);
-  }
-  for (int i = 0; i < AP_PORTS; i++) {
-    if (ap[i].loud_since && !ap[i].logged) {
-      ap[i].logged = 1;
-      log_line("audio: port 0x%X (type %d, %d Hz) sound from %u (outputs %d)", (unsigned)ap[i].port, ap[i].type,
-               ap[i].freq, (unsigned)ap[i].loud_since, ap[i].outputs);
-    } else if (ap[i].logged && t - ap[i].last_loud > 300) {
-      log_line("audio: port 0x%X sound ended at %u, lasted %u ms", (unsigned)ap[i].port, (unsigned)ap[i].last_loud,
-               (unsigned)(ap[i].last_loud - ap[i].loud_since));
-      ap[i].loud_since = 0;
-      ap[i].logged = 0;
-    }
-  }
-}
-#endif
 
 static void hide_stop(const char *why) {
   if (!hide.ver || !hide.active)
@@ -1359,14 +1201,8 @@ static void step(SceUInt64 t, const Front *f, const Input *in) {
   close_target = st.state == ARMED ? w : 0;
   close_absorb();
   menu_step();
-#if defined(RTL_AUDIO_PROBE) && !defined(RTL_HOST_TEST)
-  ap_report();
-#endif
 }
 
-#if defined(RTL_FONT_PROBE) && !defined(RTL_HOST_TEST)
-#include "font_probe.c"
-#endif
 
 static int worker(SceSize args, void *argp) {
   (void)args;
@@ -1424,9 +1260,6 @@ static int worker(SceSize args, void *argp) {
 #ifndef RTL_HOST_TEST
   if (hide.ver)
     close_hooks_install();
-#ifdef RTL_AUDIO_PROBE
-  ap_install();
-#endif
 #endif
 
   sceClibMemset(&st, 0, sizeof(st));
@@ -1459,13 +1292,6 @@ static int worker(SceSize args, void *argp) {
     } else {
       step(t, &f, &inp);
     }
-#if defined(RTL_FONT_PROBE) && !defined(RTL_HOST_TEST)
-    static int fp_done;
-    if (!fp_done && t - ab.t0 >= 40000) {
-      fp_done = 1;
-      font_probe();
-    }
-#endif
     sceKernelDelayThread(POLL_US);
   }
   return 0;
@@ -1508,9 +1334,6 @@ int module_stop(SceSize argc, const void *args) {
 #ifndef RTL_HOST_TEST
   close_hooks_release();
   ls_release();
-#ifdef RTL_AUDIO_PROBE
-  ap_release_hooks();
-#endif
 #endif
   return SCE_KERNEL_STOP_SUCCESS;
 }

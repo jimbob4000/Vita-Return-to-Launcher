@@ -16,6 +16,4 @@ Exports (library `RtlHideLiveArea`, syscalls): `rtlHideInit` (returns the interf
 
 Built with `-mgeneral-regs-only` and almost no static data (the menu's buffers are one allocated block): a build with floating-point code and large static tables restarted the Vita when a game started.
 
-Probe builds (`make AUDIO_PROBE=1`, `make MENU_PROBE=1`) also log SceShell's audio ports or frames and input to `ux0:data/ReturnToLauncher/`; release builds don't.
-
 Build: `make` (also builds the weak stub library the plugin links against). `menu/make_menu.py` regenerates the built-in English rows.

@@ -11,24 +11,8 @@ CFLAGS = -Wl,-q -Wall -Wextra -O2 -nostartfiles -nostdlib
 # program's values (1.8-dev2 zeroed a timer with NEON and restarted the Vita
 # at every game launch).
 CFLAGS += -mgeneral-regs-only
-ifdef AUDIO_PROBE
-CFLAGS += -DRTL_AUDIO_PROBE
-PROBE_LIBS = -lSceIofilemgrForDriver_stub
-endif
-ifdef FLUSH_CHECK
-CFLAGS += -DRTL_FLUSH_CHECK
-PROBE_LIBS = -lSceIofilemgrForDriver_stub
-endif
-ifdef MENU_PROBE_LITE
-MENU_PROBE = 1
-CFLAGS += -DRTL_MENU_PROBE_LITE
-endif
-ifdef MENU_PROBE
-CFLAGS += -DRTL_MENU_PROBE
-PROBE_LIBS = -lSceIofilemgrForDriver_stub -lSceProcessmgrForDriver_stub
-endif
 LIBS   = -ltaihenForKernel_stub -ltaihenModuleUtils_stub -lSceThreadmgrForDriver_stub -lSceSysclibForDriver_stub \
-         -lSceCtrlForDriver_stub -lSceProcEventForDriver_stub -lSceSysmemForDriver_stub -lSceRegMgrForDriver_stub $(PROBE_LIBS) -lgcc
+         -lSceCtrlForDriver_stub -lSceProcEventForDriver_stub -lSceSysmemForDriver_stub -lSceRegMgrForDriver_stub -lgcc
 STUBS  = $(BUILD)/stubs/libRtlHideLiveArea_stub_weak.a
 
 all: $(BUILD)/$(TARGET).skprx $(STUBS)
@@ -42,7 +26,7 @@ $(BUILD)/$(TARGET).skprx: $(BUILD)/$(TARGET).velf
 $(BUILD)/$(TARGET).velf: $(BUILD)/$(TARGET).elf exports.yml
 	vita-elf-create -e exports.yml $< $@
 
-$(BUILD)/$(TARGET).elf: main.c menu.c menu_layers.h menu/menu_layers_en.h menu_probe.c hide_livearea.h | $(BUILD)
+$(BUILD)/$(TARGET).elf: main.c menu.c menu_layers.h menu/menu_layers_en.h hide_livearea.h | $(BUILD)
 	$(CC) $(CFLAGS) $< $(LIBS) -o $@
 
 $(STUBS): $(BUILD)/$(TARGET).elf exports.yml

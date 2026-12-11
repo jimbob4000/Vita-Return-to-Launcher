@@ -5,17 +5,9 @@ PREFIX = arm-vita-eabi
 CC     = $(PREFIX)-gcc
 VERSION := $(shell cat ../VERSION)
 CFLAGS = -Wl,-q -Wall -Wextra -O2 -nostartfiles -nostdlib -DRTL_VERSION='"$(VERSION)"'
-ifdef AUDIO_PROBE
-CFLAGS += -DRTL_AUDIO_PROBE
-PROBE_LIBS = -lSceAudio_stub
-endif
-ifdef FONT_PROBE
-CFLAGS += -DRTL_FONT_PROBE
-PROBE_LIBS = -lSceSysmem_stub
-endif
 HIDE   = ../hide-livearea
 LIBS   = -L$(HIDE)/build/stubs -lRtlHideLiveArea_stub_weak -lSceVshBridge_stub -lSceAppMgr_stub -lSceCtrl_stub -lSceTouch_stub -lSceIofilemgr_stub -lSceLibKernel_stub \
-         -lSceKernelThreadMgr_stub -lSceProcessmgr_stub -ltaihen_stub -lSceSysmem_stub -lSceRegistryMgr_stub -lSceKernelModulemgr_stub $(PROBE_LIBS) -lgcc
+         -lSceKernelThreadMgr_stub -lSceProcessmgr_stub -ltaihen_stub -lSceSysmem_stub -lSceRegistryMgr_stub -lSceKernelModulemgr_stub -lgcc
 
 all: $(BUILD)/$(TARGET).suprx
 

@@ -9,9 +9,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 bg, iconp, name, out = sys.argv[1:5]
 labels = sys.argv[5:8] or ["Resume game", "Quit game", "Go to LiveArea"]
 os.makedirs(out, exist_ok=True)
-F = "/System/Library/Fonts/HelveticaNeue.ttc"
+F = os.environ.get("RTL_PREVIEW_FONT", "/System/Library/Fonts/HelveticaNeue.ttc")
+FI = int(os.environ.get("RTL_PREVIEW_FONT_INDEX", "1"))  # Helvetica Neue Bold; other fonts for CJK
 def text_alpha(t, w, h, base, size):
-    f = ImageFont.truetype(F, size, index=1)
+    f = ImageFont.truetype(F, size, index=FI)
     im = Image.new("L", (w, h), 0)
     d = ImageDraw.Draw(im)
     tw = d.textlength(t, font=f)
