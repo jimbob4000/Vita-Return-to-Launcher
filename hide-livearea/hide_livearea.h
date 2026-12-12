@@ -112,7 +112,7 @@ int rtlMenuLayer(int which, int y, int rows, const void *px);
  * LiveArea's reads, 2 our own). 1.11: 10 PS presses left to LiveArea for
  * want of memory, 11 the art kept: L's bytes | F's << 16, 12 / 13 the
  * last refusal for the working memory / a screen, 14 the screens' memory
- * at the last press (1 video, 2 main; + 4 half size, + 8 no off-screen
+ * at the last press (1 video, 2 main; + 4 half size, + 16 three-quarter size, + 8 no off-screen
  * area for highlight moves), 15 1 while the
  * screen is held, 16 the display's error for a half-size screen (0 none). */
 int rtlMenuInfo(int k);

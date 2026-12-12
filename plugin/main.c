@@ -877,7 +877,7 @@ static void menu_step(void) {
     if (ew < 0 && k > 0) /* the screen was had, the working memory not */
       log_line("PS menu: no memory at the press, LiveArea instead (working memory refused 0x%08X)", (unsigned)ew);
     else
-      log_line("PS menu: no memory at the press, LiveArea instead (no screen, full or half size: 0x%08X)",
+      log_line("PS menu: no memory at the press, LiveArea instead (no screen at any size: 0x%08X)",
                (unsigned)es);
   }
   nomem_seen = nomem;
@@ -906,7 +906,7 @@ static void menu_step(void) {
       int kind = hide.ver >= RTL_MENU_INFO_VER ? rtlMenuInfo(14) : 0;
       log_line("PS menu: shown over %s, background: %s (format 0x%02X)%s%s%s", st.trk.id, b < 7 ? bg[b] : "?",
                (unsigned)(c >> 20) & 0xFF, kind & 2 ? ", screen in main memory" : "",
-               kind & 4 ? ", half size" : "", kind & 8 ? ", moves drawn on screen" : "");
+               kind & 4 ? ", half size" : kind & 16 ? ", three-quarter size" : "", kind & 8 ? ", moves drawn on screen" : "");
     }
   }
   switch (c & 0xFF) {

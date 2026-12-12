@@ -24,7 +24,8 @@
 static const uint8_t *menu_row(int k, int y); /* L and F a row at a time (below) */
 #define ML_L_ROW(L, y) ((void)(L), menu_row(0, (y)))
 #define ML_F_ROW(F, y) ((void)(F), menu_row(1, (y)))
-static int menu_strip; /* 1: ml_compose writes into a two-row strip (half-size screen) */
+static int menu_strip;   /* 1: ml_compose writes into a strip of full-size rows (smaller screens) */
+static int menu_strip_y; /* the strip's first row */
 /* Off the screen (a highlight move): drawn into menu_to, a rectangle of the
  * screen stride wide whose top-left is screen pixel (ox, oy), then copied
  * onto the screen at once (one screen: drawn on it directly, the rows were
@@ -38,7 +39,7 @@ static inline uint32_t *menu_dst_row(uint32_t *fb, int y);
 #include "menu_layers.h"
 static inline uint32_t *menu_dst_row(uint32_t *fb, int y) {
   if (menu_strip)
-    return fb + (y & 1) * ML_W;
+    return fb + (y - menu_strip_y) * ML_W;
   if (menu_to.p) /* x from ox on: the pointer may start before the rectangle, inside the same block */
     return menu_to.p + (y - menu_to.oy) * menu_to.stride - menu_to.ox;
   return fb + y * ML_W;
@@ -52,16 +53,26 @@ static inline uint32_t *menu_dst_row(uint32_t *fb, int y) {
 #define MENU_HW 480
 #define MENU_HP 512 /* its rows in memory: the display refused a pitch of 480 (0x80290001, 1.11-dev24); 64-pixel steps */
 #define MENU_HH 272
+/* 1.11-dev27: before half size, three-quarter size (720 x 408, one of the
+ * display's own sizes): every 4 x 4 full-size pixels make 3 x 3, area
+ * weighted. About 1.2 MB instead of 2 MB; sharper than half size. */
+#define MENU_MW 720
+#define MENU_MP 768 /* 64-pixel steps */
+#define MENU_MH 408
+enum { MENU_SIZE_FULL, MENU_SIZE_HALF, MENU_SIZE_MID };
 /* The working memory (MENU_MEM_SIZE) shares the screen's block, right
  * after the picture: 1.11-dev23 asked for it apart (kernel root memory),
  * and in FAKE-08 and DaedalusX64 the screen was had but that wasn't. */
 #define MENU_FB_AREA (((ML_W * ML_H * 4) + 0xFFF) & ~0xFFF)
 #define MENU_HALF_AREA (((MENU_HP * MENU_HH * 4) + 0xFFF) & ~0xFFF)
+#define MENU_MID_AREA (((MENU_MP * MENU_MH * 4) + 0xFFF) & ~0xFFF)
 /* ... and after it the off-screen area for a highlight move: the old row and
  * the new one, rows up to MENU_STAGE_W wide (wider: drawn on the screen) */
 #define MENU_STAGE_W 640
 #define MENU_STAGE_FULL (((2 * (ML_ROW_H + 8) * MENU_STAGE_W * 4) + 0xFFF) & ~0xFFF)
-#define MENU_STAGE_HALF (((2 * ((ML_ROW_H + 8) / 2) * (MENU_STAGE_W / 2) * 4) + 0xFFF) & ~0xFFF)
+/* smaller screens: each band is widened to whole 2- or 4-pixel groups */
+#define MENU_STAGE_HALF (((2 * ((ML_ROW_H + 8 + 2) / 2) * (MENU_STAGE_W / 2) * 4) + 0xFFF) & ~0xFFF)
+#define MENU_STAGE_MID (((2 * ((ML_ROW_H + 8 + 6) * 3 / 4) * (MENU_STAGE_W * 3 / 4) * 4) + 0xFFF) & ~0xFFF)
 #define MENU_SHORT_PRESS_US (600 * 1000) /* longer: the quick menu */
 #define MENU_GAME_FRONT_US (400 * 1000)  /* the game drew this recently */
 #define MENU_SHELL_IDLE_US (400 * 1000)  /* LiveArea hasn't drawn for this long */
@@ -105,8 +116,8 @@ static inline uint32_t *menu_dst_row(uint32_t *fb, int y) {
 #define MO_F (MO_L + ML_W * 2)          /* one of F */
 #define MO_LIDX (MO_F + ML_W * 2)       /* where each row starts in L's runs */
 #define MO_FIDX (MO_LIDX + ML_L_H * 4)  /* ... and in F's */
-#define MO_STRIP (MO_FIDX + ML_F_H * 4)  /* two full-size rows, for the half-size screen */
-#define MO_GRID (MO_STRIP + ML_W * 4 * 2)
+#define MO_STRIP (MO_FIDX + ML_F_H * 4)  /* four full-size rows, for the smaller screens */
+#define MO_GRID (MO_STRIP + ML_W * 4 * 4)
 #define MO_GTMP (MO_GRID + ML_GW * ML_GH * 3)
 #define MO_SUMS (MO_GTMP + ML_GW * ML_GH * 3)
 #define MO_ROW (MO_SUMS + ML_GW * ML_GH * 3 * 2)
@@ -123,13 +134,16 @@ static void *menu_fb, *menu_fb2;
 static void *volatile menu_front;
 static uintptr_t menu_fb_pa, menu_fb2_pa; /* physical: for screen readers */
 static volatile int menu_black_ok;        /* menu_fb2 is all black */
-static volatile int menu_half;            /* the screen is half size (480 x 272) */
+static volatile int menu_half;            /* the screen's size: MENU_SIZE_FULL, _HALF (480 x 272), _MID (720 x 408) */
 static SceSize menu_fb_area;              /* where the working memory starts in the screen's block */
 static uint32_t *menu_stage;              /* the off-screen area, NULL if the block has none */
 static volatile int mi_frame_err;         /* the display's answer to our half-size screen, if an error */
-static inline int menu_fb_w(void) { return menu_half ? MENU_HW : ML_W; }
-static inline int menu_fb_pitch(void) { return menu_half ? MENU_HP : ML_W; }
-static inline int menu_fb_h(void) { return menu_half ? MENU_HH : ML_H; }
+static inline int menu_fb_w(void) { return menu_half == MENU_SIZE_HALF ? MENU_HW : menu_half ? MENU_MW : ML_W; }
+static inline int menu_fb_pitch(void) { return menu_half == MENU_SIZE_HALF ? MENU_HP : menu_half ? MENU_MP : ML_W; }
+static inline int menu_fb_h(void) { return menu_half == MENU_SIZE_HALF ? MENU_HH : menu_half ? MENU_MH : ML_H; }
+/* full-size pixels in a group (each way), and the screen's pixels they make */
+static inline int menu_sz_g(void) { return menu_half == MENU_SIZE_HALF ? 2 : menu_half ? 4 : 1; }
+static inline int menu_sz_o(void) { return menu_half == MENU_SIZE_MID ? 3 : 1; }
 /* SceShell's layer: whether its last frame was one of our screens (1) or
  * anything else (LiveArea's own, or none), since when (menu_layer_t), its
  * head; and when the screens were taken */
@@ -538,15 +552,18 @@ static int menu_screens_get(void) {
   mi_fb_kind = 0;
   mi_err_fb = 0;
   mi_frame_err = 0;
-  /* full size with the off-screen area, without it, then half size the same */
-  static const struct { SceSize area, stage; int half; } tier[4] = {
-      {MENU_FB_AREA, MENU_STAGE_FULL, 0}, {MENU_FB_AREA, 0, 0},
-      {MENU_HALF_AREA, MENU_STAGE_HALF, 1}, {MENU_HALF_AREA, 0, 1}};
+  /* full size with the off-screen area, without it, then three-quarter
+   * size and half size the same */
+  static const struct { SceSize area, stage; int half; } tier[6] = {
+      {MENU_FB_AREA, MENU_STAGE_FULL, MENU_SIZE_FULL}, {MENU_FB_AREA, 0, MENU_SIZE_FULL},
+      {MENU_MID_AREA, MENU_STAGE_MID, MENU_SIZE_MID},  {MENU_MID_AREA, 0, MENU_SIZE_MID},
+      {MENU_HALF_AREA, MENU_STAGE_HALF, MENU_SIZE_HALF}, {MENU_HALF_AREA, 0, MENU_SIZE_HALF}};
   SceUID u1 = -1;
   int i;
-  for (i = 0; i < 4 && u1 < 0; i++)
-    u1 = menu_fb_alloc(tier[i].half ? "rtl_ps_menu_half" : "rtl_ps_menu", tier[i].area + MENU_MEM_SIZE + tier[i].stage,
-                       (tier[i].half ? 4 : 0) | (tier[i].stage ? 0 : 8));
+  for (i = 0; i < 6 && u1 < 0; i++)
+    u1 = menu_fb_alloc(tier[i].half ? "rtl_ps_menu_small" : "rtl_ps_menu", tier[i].area + MENU_MEM_SIZE + tier[i].stage,
+                       (tier[i].half == MENU_SIZE_HALF ? 4 : tier[i].half == MENU_SIZE_MID ? 16 : 0) |
+                           (tier[i].stage ? 0 : 8));
   if (u1 < 0)
     return 0;
   i--;
@@ -652,29 +669,53 @@ static void menu_paint2(void *fb, void *fb2, int y0, int y1, int xa, int xb) {
     return;
   const uint8_t *grid = menu_bg == RTL_MENU_BG_OK ? menu_mem + MO_GRID : NULL;
   const uint32_t *icon = menu_icon_ok ? (const uint32_t *)(menu_art_mem + ART_ICON) : NULL;
-  if (menu_half) { /* two full-size rows at a time into the strip, 2 x 2 averaged */
+  if (menu_half) { /* full-size rows a group at a time into the strip, then shrunk */
     uint32_t *strip = (uint32_t *)(menu_mem + MO_STRIP), *h = fb;
-    y0 &= ~1;
-    y1 = (y1 + 1) & ~1;
-    xa = xa < 0 ? 0 : xa & ~1;
-    xb = xb > ML_W ? ML_W : (xb + 1) & ~1;
+    int g = menu_sz_g(), o = menu_sz_o(), pitch = menu_fb_pitch();
+    y0 &= ~(g - 1);
+    y1 = (y1 + g - 1) & ~(g - 1);
+    xa = xa < 0 ? 0 : xa & ~(g - 1);
+    xb = xb > ML_W ? ML_W : (xb + g - 1) & ~(g - 1);
     menu_strip = 1;
-    for (int y = y0; y < y1; y += 2) {
-      ml_compose(strip, NULL, y, y + 2, xa, xb, grid, menu_mem + MO_L, menu_mem + MO_F, icon, menu_focus,
+    for (int y = y0; y < y1; y += g) {
+      menu_strip_y = y;
+      ml_compose(strip, NULL, y, y + g, xa, xb, grid, menu_mem + MO_L, menu_mem + MO_F, icon, menu_focus,
                  menu_mem + MO_SCRATCH);
-      uint32_t *o = menu_to.p ? menu_to.p + ((y >> 1) - menu_to.oy) * menu_to.stride - menu_to.ox
-                              : h + (y >> 1) * MENU_HP;
-      for (int x = xa; x < xb; x += 2) {
-        uint32_t a = strip[x], b = strip[x + 1], c = strip[ML_W + x], d = strip[ML_W + x + 1];
-        uint32_t lo = ((a & 0x00FF00FF) + (b & 0x00FF00FF) + (c & 0x00FF00FF) + (d & 0x00FF00FF) + 0x00020002) >> 2;
-        uint32_t hi = (((a >> 8) & 0x00FF00FF) + ((b >> 8) & 0x00FF00FF) + ((c >> 8) & 0x00FF00FF) +
-                       ((d >> 8) & 0x00FF00FF) + 0x00020002) >> 2;
-        o[x >> 1] = (lo & 0x00FF00FF) | ((hi & 0x00FF00FF) << 8);
+      for (int r = 0; r < o; r++) {
+        int oy = y / g * o + r;
+        uint32_t *d = menu_to.p ? menu_to.p + (oy - menu_to.oy) * menu_to.stride - menu_to.ox : h + oy * pitch;
+        if (g == 2)
+          for (int x = xa; x < xb; x += 2) { /* 2 x 2 averaged */
+            uint32_t a = strip[x], b = strip[x + 1], c = strip[ML_W + x], e = strip[ML_W + x + 1];
+            uint32_t lo = ((a & 0x00FF00FF) + (b & 0x00FF00FF) + (c & 0x00FF00FF) + (e & 0x00FF00FF) + 0x00020002) >> 2;
+            uint32_t hi = (((a >> 8) & 0x00FF00FF) + ((b >> 8) & 0x00FF00FF) + ((c >> 8) & 0x00FF00FF) +
+                           ((e >> 8) & 0x00FF00FF) + 0x00020002) >> 2;
+            d[x >> 1] = (lo & 0x00FF00FF) | ((hi & 0x00FF00FF) << 8);
+          }
+        else { /* 4 x 4 into 3 x 3: weights 3 1 / 2 2 / 1 3 each way, sum 16 */
+          const uint32_t *s0 = strip + (r == 0 ? 0 : r == 1 ? 1 : 2) * ML_W, *s1 = s0 + ML_W;
+          uint32_t w0 = r == 0 ? 3 : r == 1 ? 2 : 1, w1 = 4 - w0;
+          for (int x = xa; x < xb; x += 4) {
+            uint32_t vl[4], vh[4];
+            for (int k = 0; k < 4; k++) {
+              uint32_t a = s0[x + k], b = s1[x + k];
+              vl[k] = w0 * (a & 0x00FF00FF) + w1 * (b & 0x00FF00FF);
+              vh[k] = w0 * ((a >> 8) & 0x00FF00FF) + w1 * ((b >> 8) & 0x00FF00FF);
+            }
+            uint32_t *q = d + x / 4 * 3;
+            uint32_t l0 = (3 * vl[0] + vl[1] + 0x00080008) >> 4, h0 = (3 * vh[0] + vh[1] + 0x00080008) >> 4;
+            uint32_t l1 = (2 * vl[1] + 2 * vl[2] + 0x00080008) >> 4, h1 = (2 * vh[1] + 2 * vh[2] + 0x00080008) >> 4;
+            uint32_t l2 = (vl[2] + 3 * vl[3] + 0x00080008) >> 4, h2 = (vh[2] + 3 * vh[3] + 0x00080008) >> 4;
+            q[0] = (l0 & 0x00FF00FF) | ((h0 & 0x00FF00FF) << 8);
+            q[1] = (l1 & 0x00FF00FF) | ((h1 & 0x00FF00FF) << 8);
+            q[2] = (l2 & 0x00FF00FF) | ((h2 & 0x00FF00FF) << 8);
+          }
+        }
       }
     }
     menu_strip = 0;
     if (!menu_to.p)
-      menu_flush(h + (y0 >> 1) * MENU_HP, (unsigned)(((y1 - y0) >> 1) * MENU_HP * 4));
+      menu_flush(h + y0 / g * o * pitch, (unsigned)((y1 - y0) / g * o * pitch * 4));
     return; /* one screen: no second */
   }
   ml_compose(fb, fb2, y0, y1, xa, xb, grid, menu_mem + MO_L, menu_mem + MO_F, icon, menu_focus,
@@ -718,29 +759,32 @@ static void menu_set_focus(int f) {
   menu_sync();
   int a = ml_row_top(menu_focus) - 4, b = ml_row_top(f) - 4, h = ML_ROW_H + 8;
   menu_focus = f;
-  int xa = (menu_x0 - 4) & ~1, xb = (menu_x1 + 5) & ~1;
+  int g = menu_sz_g(), o = menu_sz_o();
+  int xa = (menu_x0 - 4) & ~(g > 2 ? g - 1 : 1), xb = (menu_x1 + 4 + (g > 2 ? g - 1 : 1)) & ~(g > 2 ? g - 1 : 1);
   if (xa < 0)
     xa = 0;
   if (xb > ML_W)
     xb = ML_W;
   if (menu_stage && menu_fb2 == menu_fb && xb - xa <= MENU_STAGE_W) {
-    /* both rows off the screen, then copied on at once: the change is instant */
-    int sc = menu_half ? 2 : 1, ow = (xb - xa) / sc, oh = h / sc, pitch = menu_fb_pitch();
-    uint32_t *st[2] = {menu_stage, menu_stage + ow * oh}, *scr = menu_fb;
-    int ys[2] = {a, b};
+    /* both rows off the screen, then copied on at once: the change is instant.
+     * Each band in whole groups of full-size pixels (smaller screens). */
+    int ow = (xb - xa) / g * o, pitch = menu_fb_pitch();
+    int ys[2] = {a & ~(g - 1), b & ~(g - 1)}, ye[2] = {(a + h + g - 1) & ~(g - 1), (b + h + g - 1) & ~(g - 1)};
+    int oh[2] = {(ye[0] - ys[0]) / g * o, (ye[1] - ys[1]) / g * o};
+    uint32_t *st[2] = {menu_stage, menu_stage + ow * oh[0]}, *scr = menu_fb;
     for (int k = 0; k < 2; k++) {
       menu_to.p = st[k];
       menu_to.stride = ow;
-      menu_to.ox = xa / sc;
-      menu_to.oy = ys[k] / sc;
-      menu_paint2(menu_fb, NULL, ys[k], ys[k] + h, xa, xb); /* k 0: the old row, plain; 1: the new one */
+      menu_to.ox = xa / g * o;
+      menu_to.oy = ys[k] / g * o;
+      menu_paint2(menu_fb, NULL, ys[k], ye[k], xa, xb); /* k 0: the old row, plain; 1: the new one */
     }
     menu_to.p = NULL;
     for (int k = 0; k < 2; k++)
-      for (int r = 0; r < oh; r++)
-        memcpy(scr + (ys[k] / sc + r) * pitch + xa / sc, st[k] + r * ow, (SceSize)ow * 4);
+      for (int r = 0; r < oh[k]; r++)
+        memcpy(scr + (ys[k] / g * o + r) * pitch + xa / g * o, st[k] + r * ow, (SceSize)ow * 4);
     for (int k = 0; k < 2; k++)
-      menu_flush(scr + (ys[k] / sc) * pitch, (unsigned)(oh * pitch * 4));
+      menu_flush(scr + (ys[k] / g * o) * pitch, (unsigned)(oh[k] * pitch * 4));
     mi_move_us = (unsigned)(now_us() - t0);
     return;
   }
