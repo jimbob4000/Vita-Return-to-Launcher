@@ -904,9 +904,10 @@ static void menu_step(void) {
                                         "black (could not read it)", "black (no frame)", "black (no reader)"};
       int b = (c >> 16) & 0xF;
       int kind = hide.ver >= RTL_MENU_INFO_VER ? rtlMenuInfo(14) : 0;
-      log_line("PS menu: shown over %s, background: %s (format 0x%02X)%s%s%s", st.trk.id, b < 7 ? bg[b] : "?",
+      log_line("PS menu: shown over %s, background: %s (format 0x%02X)%s%s%s%s", st.trk.id, b < 7 ? bg[b] : "?",
                (unsigned)(c >> 20) & 0xFF, kind & 2 ? ", screen in main memory" : "",
-               kind & 4 ? ", half size" : kind & 16 ? ", three-quarter size" : "", kind & 8 ? ", moves drawn on screen" : "");
+               kind & 4 ? ", half size" : kind & 16 ? ", three-quarter size" : "", kind & 8 ? ", moves drawn on screen" : "",
+               kind & 64 ? ", working memory apart" : "");
     }
   }
   switch (c & 0xFF) {

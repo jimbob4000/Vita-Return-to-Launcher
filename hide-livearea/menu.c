@@ -62,7 +62,10 @@ static inline uint32_t *menu_dst_row(uint32_t *fb, int y) {
 enum { MENU_SIZE_FULL, MENU_SIZE_HALF, MENU_SIZE_MID };
 /* The working memory (MENU_MEM_SIZE) shares the screen's block, right
  * after the picture: 1.11-dev23 asked for it apart (kernel root memory),
- * and in FAKE-08 and DaedalusX64 the screen was had but that wasn't. */
+ * and in FAKE-08 and DaedalusX64 the screen was had but that wasn't.
+ * 1.11-dev33 tries it apart once more, with the full-size screen alone
+ * (menu_screens_get): in FAKE-08 the working memory alone was had there,
+ * the off-screen area with it wasn't; failing that, the tiers below. */
 #define MENU_FB_AREA (((ML_W * ML_H * 4) + 0xFFF) & ~0xFFF)
 #define MENU_HALF_AREA (((MENU_HP * MENU_HH * 4) + 0xFFF) & ~0xFFF)
 #define MENU_MID_AREA (((MENU_MP * MENU_MH * 4) + 0xFFF) & ~0xFFF)
@@ -135,7 +138,9 @@ static void *volatile menu_front;
 static uintptr_t menu_fb_pa, menu_fb2_pa; /* physical: for screen readers */
 static volatile int menu_black_ok;        /* menu_fb2 is all black */
 static volatile int menu_half;            /* the screen's size: MENU_SIZE_FULL, _HALF (480 x 272), _MID (720 x 408) */
-static SceSize menu_fb_area;              /* where the working memory starts in the screen's block */
+static SceSize menu_fb_area;              /* the screen's size in its block */
+static unsigned char *menu_work_base;     /* the working memory: in the screen's block, or a block of its own */
+static SceUID menu_work_uid = -1;         /* that block of its own, from the kernel's memory (1.11-dev33) */
 static uint32_t *menu_stage;              /* the off-screen area, NULL if the block has none */
 static volatile int mi_frame_err;         /* the display's answer to our half-size screen, if an error */
 static inline int menu_fb_w(void) { return menu_half == MENU_SIZE_HALF ? MENU_HW : menu_half ? MENU_MW : ML_W; }
@@ -503,11 +508,11 @@ static int menu_art_band(int k, int y, int rows, const unsigned char *px) {
 static int menu_work_get(void) {
   if (menu_mem)
     return 1;
-  if (!menu_fb || !menu_fb_area) {
+  if (!menu_fb || !menu_work_base) {
     mi_err_work = -1;
     return 0;
   }
-  menu_mem = (unsigned char *)menu_fb + menu_fb_area; /* in the screen's block */
+  menu_mem = menu_work_base;
   int ok = menu_art_ok && menu_row_index(0, menu_art_mem + ART_RLE_L, menu_art[0].len) &&
            menu_row_index(1, menu_art_mem + ART_RLE_F, menu_art[1].len);
   if (!ok) { /* the built-in rows (their span too) */
@@ -552,8 +557,50 @@ static int menu_screens_get(void) {
   mi_fb_kind = 0;
   mi_err_fb = 0;
   mi_frame_err = 0;
+  /* 1.11-dev33: first the full-size screen alone (2040 KB in one piece),
+   * with the working memory and the off-screen area in a block of the
+   * kernel's own memory, not the one games share. Measured in FAKE-08:
+   * 2048-2111 KB free in one piece, 2048 KB in all: the screen fits, the
+   * screen with the rest in one block (about 2.5 MB) didn't. */
+  {
+    SceUID us = menu_fb_alloc("rtl_ps_menu", MENU_FB_AREA, 64);
+    if (us >= 0) {
+      SceSize st = MENU_STAGE_FULL;
+      SceUID uw = ksceKernelAllocMemBlock("rtl_ps_menu_work", SCE_KERNEL_MEMBLOCK_TYPE_KERNEL_ROOT_RW,
+                                          MENU_MEM_SIZE + st, NULL);
+      if (uw < 0) {
+        st = 0; /* moves drawn on screen */
+        uw = ksceKernelAllocMemBlock("rtl_ps_menu_work", SCE_KERNEL_MEMBLOCK_TYPE_KERNEL_ROOT_RW, MENU_MEM_SIZE, NULL);
+      }
+      void *bs = NULL, *bw = NULL;
+      uintptr_t ps = 0;
+      if (uw >= 0 && ksceKernelGetMemBlockBase(us, &bs) >= 0 && ksceKernelVAtoPA(bs, &ps) >= 0 &&
+          ksceKernelGetMemBlockBase(uw, &bw) >= 0) {
+        if (!st)
+          mi_fb_kind |= 8;
+        menu_fb_uid = us;
+        menu_fb2_uid = -1;
+        menu_work_uid = uw;
+        menu_half = MENU_SIZE_FULL;
+        menu_fb_area = MENU_FB_AREA;
+        menu_work_base = bw;
+        menu_stage = st ? (uint32_t *)((char *)bw + MENU_MEM_SIZE) : NULL;
+        menu_fb_pa = menu_fb2_pa = ps;
+        menu_black_ok = 0;
+        menu_front = bs;
+        menu_fb2 = bs;
+        menu_fb = bs;
+        menu_screens_t = now_us();
+        return 1;
+      }
+      if (uw >= 0)
+        ksceKernelFreeMemBlock(uw);
+      ksceKernelFreeMemBlock(us);
+      mi_fb_kind = 0;
+    }
+  }
   /* full size with the off-screen area, without it, then three-quarter
-   * size and half size the same */
+   * size and half size the same, each in one block */
   static const struct { SceSize area, stage; int half; } tier[6] = {
       {MENU_FB_AREA, MENU_STAGE_FULL, MENU_SIZE_FULL}, {MENU_FB_AREA, 0, MENU_SIZE_FULL},
       {MENU_MID_AREA, MENU_STAGE_MID, MENU_SIZE_MID},  {MENU_MID_AREA, 0, MENU_SIZE_MID},
@@ -578,6 +625,8 @@ static int menu_screens_get(void) {
   menu_fb2_uid = -1;
   menu_half = half;
   menu_fb_area = tier[i].area;
+  menu_work_uid = -1;
+  menu_work_base = (unsigned char *)b1 + tier[i].area;
   menu_stage = tier[i].stage ? (uint32_t *)((char *)b1 + tier[i].area + MENU_MEM_SIZE) : NULL;
   menu_fb_pa = menu_fb2_pa = p1;
   menu_black_ok = 0;
@@ -613,8 +662,10 @@ static void menu_screens_tidy(void) {
   }
   if (since >= menu_screens_t && t - since < MENU_SCREENS_FREE_US)
     return; /* moved off ours just now: a few vblanks more */
-  SceUID u1 = menu_fb_uid;
-  menu_mem = NULL; /* it was in this block */
+  SceUID u1 = menu_fb_uid, uw = menu_work_uid;
+  menu_mem = NULL; /* it was in this block, or in uw */
+  menu_work_base = NULL;
+  menu_work_uid = -1;
   menu_fb_area = 0;
   menu_stage = NULL;
   menu_fb = menu_fb2 = NULL;
@@ -623,6 +674,8 @@ static void menu_screens_tidy(void) {
   menu_black_ok = 0;
   menu_fb_uid = menu_fb2_uid = -1;
   ksceKernelFreeMemBlock(u1);
+  if (uw >= 0)
+    ksceKernelFreeMemBlock(uw);
 }
 
 /* Gives it back once the menu is done with it: only the PS thread draws. */
@@ -1093,6 +1146,8 @@ static void menu_release(void) {
     ksceKernelFreeMemBlock(menu_fb2_uid);
   if (menu_fb_uid >= 0)
     ksceKernelFreeMemBlock(menu_fb_uid);
+  if (menu_work_uid >= 0)
+    ksceKernelFreeMemBlock(menu_work_uid);
 }
 
 int rtlMenuArm(int pid) {
