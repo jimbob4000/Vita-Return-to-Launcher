@@ -139,50 +139,32 @@ static uintptr_t menu_fb_pa, menu_fb2_pa; /* physical: for screen readers */
 static volatile int menu_black_ok;        /* menu_fb2 is all black */
 static volatile int menu_half;            /* the screen's size: MENU_SIZE_FULL, _HALF (480 x 272), _MID (720 x 408) */
 static SceSize menu_fb_area;              /* the screen's size in its block */
-static int pr_force_half;
-static volatile int bt_cover;
-static volatile int bt_kept;
+static volatile int ig_cover;  /* the cover over LiveArea, from the PS press until the game is paused */
+static volatile int ig_ghost;  /* the cover, see-through, still SceShell's frame: kept until SceShell sets its layer again */
+static volatile SceUID ig_mute_pid; /* the game whose sound is zeroed (main.c, m_output) */
 static SceUID menu_evf = -1; /* set when a choice waits for the plugin (rtlMenuWait) */
-static int (*gf_tget)(SceUInt32, SceUInt32 *);
-static int (*gf_tset)(SceUInt32, SceUInt32);
-static int (*gf_tregion)(SceUInt32, void *, SceUInt32, int);
-static int gf_on; /* PROBE: the menu drawn on the paused game's own frame */
-static int (*gf_tenable)(SceUInt32, int);
-/* PROBE dev52: the touch driver's own callback (ksceTouchSetCtrlpCallback, SceTouchForDriver 0x628D9324):
- * called with each panel's sample before it is handed to any process, so it sees the finger whoever is
- * in front. Read only, while the menu is on the game's frame. Once set it stays until restart. */
-static int (*cp_set)(void *);
-static int cp_ret = 1, cp_ok;
-static volatile int cp_calls, cp_seq, cp_n, cp_x, cp_y;
-static volatile uint32_t cp_t;
-static volatile uint32_t cp_raw[10]; /* PROBE dev54: bytes 0..39 of the last front sample */
-static volatile int cp_calls0, cp_calls1; /* when the last front sample came (low 32 bits of the system time) */
-static void cp_cb(int port, void *d) { /* in the touch driver: no waiting, no logging */
-  cp_calls++;
-  if (port == 0)
-    cp_calls0++;
-  else
-    cp_calls1++;
+static int gf_on, gf_choice; /* the menu drawn on the paused game's own frame; the choice made there */
+static void gf_set_focus(int f);
+/* Touch while the menu is on the paused game: the touch driver's callback
+ * (ksceTouchSetCtrlpCallback), called with each panel's sample before it is
+ * handed to the panel's owner. Every read (ksceTouchPeek, its region form,
+ * SceShell's own reads, the system dialogs' region 0x81) is filtered by the
+ * owner, the paused game, and gives nothing. Read only. */
+static int (*tp_get)(SceUInt32, SceUInt32 *);  /* ksceTouchGetSamplingState */
+static int (*tp_set)(SceUInt32, SceUInt32);    /* ksceTouchSetSamplingState */
+static int (*tp_cb_set)(void *);               /* ksceTouchSetCtrlpCallback */
+static int tp_cb_ok;
+static volatile int tp_n, tp_x, tp_y;
+static volatile uint32_t tp_t; /* when the last front sample came (low 32 bits of the system time) */
+static void tp_cb(int port, void *d) { /* in the touch driver: no waiting */
   if (port != 0 || !d || !gf_on)
     return;
-  const unsigned char *t = d;
-  for (int i = 0; i < 10; i++)
-    cp_raw[i] = ((const uint32_t *)d)[i];
-  cp_n = (int)*(const uint32_t *)(t + 12);
-  cp_x = *(const int16_t *)(t + 18);
-  cp_y = *(const int16_t *)(t + 20);
-  cp_t = (uint32_t)ksceKernelGetSystemTimeWide();
-  cp_seq++;
-} /* PROBE dev49: ksceTouchSetEnableFlag */
-static int gf_treg = -1; /* the region read that gave touches */
-static void pr_log(const char *fmt, ...);
-static volatile int bt_drop_req, bt_drop_ret; /* PROBE: the cover taken off by SceShell itself (rtlShellService) */
-static volatile SceUInt64 bt_drop_t;
-static volatile int bt_ghost; /* PROBE dev44: the see-through cover still SceShell's frame: kept until SceShell sets its layer again */ /* PROBE: SceShell emptied its layer, the cover kept */
-static volatile SceUID bt_mute_pid; /* PROBE: the game's sound zeroed (main.c, m_output) */
-static int gf_choice;
-static const char *gf_why = "?"; /* PROBE dev54: what picked the choice */
-static void gf_set_focus(int f); /* PROBE: the bounce cover shows over LiveArea */ /* PROBE: the bounce cover takes the smallest screen */
+  const unsigned char *t = d; /* SceTouchData: reportNum at 12, report[0].x, y at 18, 20 */
+  tp_n = (int)*(const uint32_t *)(t + 12);
+  tp_x = *(const int16_t *)(t + 18);
+  tp_y = *(const int16_t *)(t + 20);
+  tp_t = (uint32_t)ksceKernelGetSystemTimeWide();
+}
 static unsigned char *menu_work_base;     /* the working memory: in the screen's block, or a block of its own */
 static SceUID menu_work_uid = -1;         /* that block of its own, from the kernel's memory (1.11-dev33) */
 static uint32_t *menu_stage;              /* the off-screen area, NULL if the block has none */
@@ -296,9 +278,9 @@ static int menu_frame(int head, int index, const SceDisplayFrameBuf *p, int sync
   }
   if (menu_linger && !on)
     menu_linger = 0; /* the game is back (or the cover timed out) */
-  if (bt_cover && index == SHELL_LAYER && !p && pid == shell_pid && menu_ready && menu_fb) {
-    /* PROBE: SceShell empties its layer as the game comes back (1.11-dev40: the game's
-     * own frames showed there for ~0.1 s): the cover stays until the menu is drawn */
+  if (ig_cover && index == SHELL_LAYER && !p && pid == shell_pid && menu_ready && menu_fb) {
+    /* SceShell empties its layer as the game comes back (the game's own
+     * frames showed there for ~0.1 s): the cover stays until the menu is drawn */
     static SceDisplayFrameBuf cf;
     memset(&cf, 0, sizeof(cf));
     cf.size = sizeof(cf);
@@ -310,11 +292,10 @@ static int menu_frame(int head, int index, const SceDisplayFrameBuf *p, int sync
     shell_shown = 2;
     menu_layer_ours = 1;
     menu_layer_t = now_us();
-    bt_kept++;
     *ret = TAI_CONTINUE(int, ref, head, index, &cf, sync);
     return 1;
   }
-  if (!(menu_on || menu_linger || bt_cover) || index != SHELL_LAYER || !p || pid != shell_pid || !menu_ready || !menu_fb)
+  if (!(menu_on || menu_linger || ig_cover) || index != SHELL_LAYER || !p || pid != shell_pid || !menu_ready || !menu_fb)
     return 0;
   if (p->width != ML_W || p->height != ML_H)
     return 0; /* not the screen size it was drawn for: LiveArea as is */
@@ -347,11 +328,8 @@ static int menu_frame(int head, int index, const SceDisplayFrameBuf *p, int sync
  * SceShell right now, it goes straight on to the real function with every
  * argument untouched. Only then does a C function call it and blank what it
  * returned (these take at most 4 arguments). */
-static volatile int sh_tcalls, sh_treps;
-static int (*sh_text)(SceUInt32, void *, SceUInt32, int); /* PROBE dev51: sceTouchPeekRegionExt (the system dialogs' read over a game) */
-static volatile int sh_text_r = 99, sh_text_n, sh_text_reg = 0x81, sh_text_calls; /* PROBE dev50: SceShell's touch reads while the menu is on the game's frame */
 int rtl_mask_now(void) {
-  if (!menu_on && !menu_hold_until && !gf_on)
+  if (!menu_on && !menu_hold_until)
     return 0;
   return shell_pid && ksceKernelGetProcessId() == shell_pid;
 }
@@ -361,31 +339,6 @@ static const unsigned char ctrl_blank[20] = {0, 0, 0, 0, 128, 128, 128, 128};
 static void mask_out(int touch, int port, void *data, int n) {
   if (!data || n <= 0)
     return;
-  if (gf_on) { /* PROBE dev50: the menu on the game's frame: what SceShell reads, nothing blanked */
-    if (touch && port == 0 && sh_text) { /* PROBE dev51: the system's read, in SceShell's own call */
-      int er = sh_text(0, data, 1, sh_text_reg);
-      sh_text_calls++;
-      if (er < 0 && sh_text_reg == 0x81 && sh_text_calls > 20)
-        sh_text_reg = 0x80; /* the other guess, if 0x81 is refused */
-      sh_text_r = er;
-    }
-    if (touch && port == 0) {
-      unsigned char td[24];
-      sh_tcalls++;
-      if (ksceKernelCopyFromUser(td, (char *)data + (sh_text ? 0 : (n - 1) * 0x90), sizeof(td)) >= 0) {
-        sh_touch_n = (int)*(uint32_t *)(td + 12);
-        sh_touch_x = *(int16_t *)(td + 18);
-        sh_touch_y = *(int16_t *)(td + 20);
-        sh_touch_t = now_us();
-        if (sh_touch_n > 0)
-          sh_treps++;
-        sh_text_n = sh_touch_n;
-      }
-      static const SceUInt32 zero;
-      ksceKernelCopyToUser((char *)data + 12, &zero, sizeof(zero)); /* SceShell itself sees no touch */
-    }
-    return;
-  }
   if (touch && port == 0 && menu_on) { /* the front panel, as LiveArea read it: for our touch */
     unsigned char td[24];
     if (ksceKernelCopyFromUser(td, (char *)data + (n - 1) * 0x90, sizeof(td)) >= 0) {
@@ -652,7 +605,7 @@ static int menu_screens_get(void) {
    * kernel's own memory, not the one games share. Measured in FAKE-08:
    * 2048-2111 KB free in one piece, 2048 KB in all: the screen fits, the
    * screen with the rest in one block (about 2.5 MB) didn't. */
-  if (!pr_force_half) {
+  {
     SceUID us = menu_fb_alloc("rtl_ps_menu", MENU_FB_AREA, 64);
     if (us >= 0) {
       SceSize st = MENU_STAGE_FULL;
@@ -697,7 +650,7 @@ static int menu_screens_get(void) {
       {MENU_HALF_AREA, MENU_STAGE_HALF, MENU_SIZE_HALF}, {MENU_HALF_AREA, 0, MENU_SIZE_HALF}};
   SceUID u1 = -1;
   int i;
-  for (i = pr_force_half ? 5 : 0; i < 6 && u1 < 0; i++)
+  for (i = 0; i < 6 && u1 < 0; i++)
     u1 = menu_fb_alloc(tier[i].half ? "rtl_ps_menu_small" : "rtl_ps_menu", tier[i].area + MENU_MEM_SIZE + tier[i].stage,
                        (tier[i].half == MENU_SIZE_HALF ? 4 : tier[i].half == MENU_SIZE_MID ? 16 : 0) |
                            (tier[i].stage ? 0 : 8));
@@ -738,11 +691,11 @@ static void menu_screens_tidy(void) {
                       * doesn't draw while the game is in front (1.11-dev19
                       * kept the screen through play after a Resume, and AC
                       * III crashed) */
-  if (!menu_fb || menu_on || menu_pressing || menu_linger || menu_cover_until || bt_cover)
+  if (!menu_fb || menu_on || menu_pressing || menu_linger || menu_cover_until || ig_cover)
     return;
   SceUInt64 t = now_us(), since = menu_layer_t;
-  if (bt_ghost && menu_layer_ours)
-    return; /* PROBE: still SceShell's frame (see-through): kept until SceShell sets its layer */
+  if (ig_ghost && menu_layer_ours)
+    return; /* still SceShell's frame (see-through): kept until SceShell sets its layer */
   if (menu_layer_ours) {
     if (t - since < MENU_SCREENS_FREE_US + 100 * 1000)
       return;
@@ -754,9 +707,7 @@ static void menu_screens_tidy(void) {
   }
   if (since >= menu_screens_t && t - since < MENU_SCREENS_FREE_US)
     return; /* moved off ours just now: a few vblanks more */
-  if (bt_ghost)
-    pr_log("cover given back (SceShell set its layer again)\n");
-  bt_ghost = 0;
+  ig_ghost = 0;
   SceUID u1 = menu_fb_uid, uw = menu_work_uid;
   menu_mem = NULL; /* it was in this block, or in uw */
   menu_work_base = NULL;
@@ -963,7 +914,7 @@ static void menu_black_fill(void) {
 }
 
 static void menu_choose(int c) {
-  if (gf_on) { /* the menu on the game's frame: bt_step carries it out */
+  if (gf_on) { /* the menu on the game's frame: ig_step carries it out */
     gf_choice = c;
     return;
   }
@@ -997,44 +948,11 @@ static void menu_touch(int live) {
    * ksceTouchPeek, and got nothing). The panel directly if LiveArea's
    * reads have stopped. */
   int n = 0, x = 0, y = 0;
-  if (gf_on) { /* PROBE dev50 */
-    static int lc = -1, lr = -1, lg;
-    int c = sh_tcalls, r = sh_treps;
-    if ((c != lc && (lc < 0 || c / 50 != lc / 50)) || r != lr) {
-      if (lg < 40) {
-        pr_log("  SceShell touch reads %d, with a finger %d (last: reports %d x %d y %d); system read (region %X) %08X\n", c, r,
-               sh_touch_n, sh_touch_x, sh_touch_y, (unsigned)sh_text_reg, (unsigned)sh_text_r);
-        lg++;
-      }
-      lc = c;
-      lr = r;
-    }
-  }
-  static int cp_lg, cp_lc;
-  if (gf_on && cp_ok) { /* PROBE dev52: the driver's sample */
-    /* dev52: no sample comes once the finger is off the panel: none for 50 ms is a lift */
-    n = (uint32_t)now_us() - cp_t > 50 * 1000 ? 0 : cp_n;
-    x = cp_x;
-    y = cp_y;
-    { /* PROBE dev54: the raw sample, logged when anything but the time changes */
-      static uint32_t last[8];
-      static int rl;
-      uint32_t r[8];
-      for (int i = 0; i < 8; i++)
-        r[i] = cp_raw[i + 2];
-      if (memcmp(r, last, sizeof(r)) && rl < 80) {
-        pr_log("  raw: front calls %d back %d, age %u ms: %08X %08X | %08X %08X %08X %08X %08X %08X\n", cp_calls0, cp_calls1,
-               ((uint32_t)now_us() - cp_t) / 1000, r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7]);
-        memcpy(last, r, sizeof(r));
-        rl++;
-      }
-    }
-    if ((n > 0) != cp_lc && cp_lg < 40) {
-      pr_log("  touch driver: calls %d, reports %d, x %d y %d\n", cp_calls, n, x, y);
-      cp_lc = n > 0;
-      cp_lg++;
-    }
-  } else if (now_us() - sh_touch_t < 100 * 1000 && (!gf_on || sh_touch_n > 0)) {
+  if (gf_on) { /* the menu on the paused game: the driver's samples; none for 50 ms is no finger */
+    n = tp_cb_ok && (uint32_t)now_us() - tp_t <= 50 * 1000 ? tp_n : 0;
+    x = tp_x;
+    y = tp_y;
+  } else if (now_us() - sh_touch_t < 100 * 1000) {
     n = sh_touch_n;
     x = sh_touch_x;
     y = sh_touch_y;
@@ -1046,39 +964,6 @@ static void menu_touch(int live) {
       n = (int)*(uint32_t *)(td + 12);
       x = *(int16_t *)(td + 18);
       y = *(int16_t *)(td + 20);
-    }
-    if (gf_on && n <= 0 && gf_tregion) { /* PROBE: the plain read gave nothing on the game's frame (dev45): the region reads */
-      static unsigned char tr[0x90];
-      static const int rgs[4] = {0x81, 0x80, 0x01, 0x00};
-      for (int ri = gf_treg >= 0 ? gf_treg : 0; ri < (gf_treg >= 0 ? gf_treg + 1 : 4); ri++) {
-        int rg = ri;
-        memset(tr, 0, sizeof(tr));
-        int rr = gf_tregion(0, tr, 1, rgs[ri]);
-        int rn = rr > 0 ? (int)*(uint32_t *)(tr + 12) : 0;
-        static int lr[4] = {99, 99, 99, 99}, ln[4] = {-1, -1, -1, -1}, lg;
-        if ((rr != lr[rg] || rn != ln[rg]) && lg < 40) {
-          pr_log("  touch region %X: %d, reports %d, x %d y %d\n", (unsigned)rgs[rg], rr, rn, *(int16_t *)(tr + 18), *(int16_t *)(tr + 20));
-          lr[rg] = rr;
-          ln[rg] = rn;
-          lg++;
-        }
-        if (rn > 0) {
-          gf_treg = rg;
-          n = rn;
-          x = *(int16_t *)(tr + 18);
-          y = *(int16_t *)(tr + 20);
-          break;
-        }
-      }
-    }
-    if (gf_on) { /* PROBE: what the panel gives on the game's frame */
-      static int last_r = 99, last_n = -1, logged;
-      if ((mi_peek != last_r || n != last_n) && logged < 40) {
-        pr_log("  touch: peek %d, reports %d, x %d y %d\n", mi_peek, n, x, y);
-        last_r = mi_peek;
-        last_n = n;
-        logged++;
-      }
     }
   }
   int row = -1;
@@ -1106,10 +991,8 @@ static void menu_touch(int live) {
   } else if (n > 0) {
     last_row = row;
   } else if (prev_n > 0) {
-    if (down_row >= 0 && last_row == down_row) {
-      gf_why = "a tap";
+    if (down_row >= 0 && last_row == down_row)
       menu_choose(menu_row_choice[down_row]);
-    }
     down_row = last_row = -1;
   }
   prev_n = n > 0 ? 1 : 0;
@@ -1128,28 +1011,19 @@ static void menu_read_buttons(void) {
 }
 
 
-/* ==== PROBE (test build 1.13-dev55-tapfix): PS goes to LiveArea; a dimmed
- * half-size copy of the game's picture covers it; the game is brought
- * straight back, paused, and drawn on. ==== */
-#include <psp2kern/io/fcntl.h>
-static void pr_log(const char *fmt, ...) {
-  char b[256];
-  va_list a;
-  va_start(a, fmt);
-  int n = vsnprintf(b, sizeof(b), fmt, a);
-  va_end(a);
-  if (n <= 0) return;
-  if (n > (int)sizeof(b) - 1) n = sizeof(b) - 1;
-  SceUID fd = ksceIoOpen("ux0:data/ReturnToLauncher/kprobe.txt", SCE_O_WRONLY | SCE_O_CREAT | SCE_O_APPEND, 0666);
-  if (fd < 0) return;
-  ksceIoWrite(fd, b, n);
-  ksceIoClose(fd);
-}
-static int (*gf_emul)(unsigned int, unsigned char, unsigned int, unsigned int, unsigned int);
-static SceUID bt_pid;
+/* ==== The PS menu on the game's own frame (1.1.0).
+ * At the press a half-size, blurred and darkened copy of the game's picture
+ * covers the screen as SceShell's frame (the cover). LiveArea takes over
+ * behind it; once it draws, the plugin is asked for the game back. When the
+ * game draws again it is paused and the menu is drawn, sharp, on its own
+ * frame; the cover is made see-through (alpha 0), since SceShell's layer
+ * can't be emptied while the game is in front but the display blends it by
+ * alpha. The menu needs no screen memory from the game. ==== */
+static int (*ig_emul)(unsigned int, unsigned char, unsigned int, unsigned int, unsigned int); /* ksceCtrlSetButtonEmulation */
 static int (*ig_suspend)(SceUID, int);
 static int (*ig_resume)(SceUID);
-static int (*ig_copy_to)(SceUID, void *, const void *, SceSize);
+static int (*ig_copy_to)(SceUID, void *, const void *, SceSize); /* ksceKernelCopyToUserProc */
+static SceUID ig_pid; /* the paused game */
 static void ig_lookup(void) {
   uintptr_t f = 0;
   if (!ig_suspend && (module_get_export_func(KERNEL_PID, "SceProcessmgr", 0xEB1F8EF7, 0x93B8E785, &f) >= 0 ||
@@ -1163,33 +1037,22 @@ static void ig_lookup(void) {
   if (!ig_copy_to && module_get_export_func(KERNEL_PID, "SceSysmem", 0x6F25E18A, 0x6B825479, &f) >= 0)
     ig_copy_to = (int (*)(SceUID, void *, const void *, SceSize))f;
   f = 0;
+  if (!tp_get && module_get_export_func(KERNEL_PID, "SceTouch", 0xA4A7DAFC, 0x174D0333, &f) >= 0 && f)
+    tp_get = (int (*)(SceUInt32, SceUInt32 *))f;
   f = 0;
-  if (!gf_tget && module_get_export_func(KERNEL_PID, "SceTouch", 0xA4A7DAFC, 0x174D0333, &f) >= 0 && f)
-    gf_tget = (int (*)(SceUInt32, SceUInt32 *))f;
+  if (!tp_set && module_get_export_func(KERNEL_PID, "SceTouch", 0xA4A7DAFC, 0x1247257A, &f) >= 0 && f)
+    tp_set = (int (*)(SceUInt32, SceUInt32))f;
   f = 0;
-  if (!gf_tregion && module_get_export_func(KERNEL_PID, "SceTouch", 0xA4A7DAFC, 0x9B3F7207, &f) >= 0 && f)
-    gf_tregion = (int (*)(SceUInt32, void *, SceUInt32, int))f;
+  if (!tp_cb_set && module_get_export_func(KERNEL_PID, "SceTouch", 0xA4A7DAFC, 0x628D9324, &f) >= 0 && f)
+    tp_cb_set = (int (*)(void *))f;
   f = 0;
-  if (!cp_set && module_get_export_func(KERNEL_PID, "SceTouch", 0xA4A7DAFC, 0x628D9324, &f) >= 0 && f)
-    cp_set = (int (*)(void *))f;
-  f = 0;
-  if (!gf_tenable && module_get_export_func(KERNEL_PID, "SceTouch", 0xA4A7DAFC, 0x328E38B0, &f) >= 0 && f)
-    gf_tenable = (int (*)(SceUInt32, int))f;
-  f = 0;
-  if (!gf_tset && module_get_export_func(KERNEL_PID, "SceTouch", 0xA4A7DAFC, 0x1247257A, &f) >= 0 && f)
-    gf_tset = (int (*)(SceUInt32, SceUInt32))f;
-  f = 0;
-  if (!gf_emul && module_get_export_func(KERNEL_PID, "SceCtrl", 0x7823A5D1, 0x1E750326, &f) >= 0)
-    gf_emul = (int (*)(unsigned int, unsigned char, unsigned int, unsigned int, unsigned int))f;
+  if (!ig_emul && module_get_export_func(KERNEL_PID, "SceCtrl", 0x7823A5D1, 0x1E750326, &f) >= 0)
+    ig_emul = (int (*)(unsigned int, unsigned char, unsigned int, unsigned int, unsigned int))f;
 }
-/* the test picture: the game's own frame darkened, a white box with a
- * black border in the middle */
 
-
-/* ---- PROBE 1.11-dev39: the menu drawn on the paused game's own frame.
- * Working memory in a block of the kernel's own memory, only while the
- * menu shows; rows composed off the screen there, then copied onto the
- * game's frame (ksceKernelCopyToUserProc). */
+/* Working memory in a block of the kernel's own memory, only from the press
+ * until the menu closes; rows composed off the screen there, then copied onto
+ * the game's frame. */
 static SceUID gf_uid = -1;
 static unsigned char *gf_mem;
 static uint32_t *gf_stage;
@@ -1197,8 +1060,7 @@ static SceSize gf_stage_bytes;
 static char *gf_base;
 static int gf_pitch;
 static int gf_sc = 1; /* 2: the game's frame is 480 x 272 (Adrenaline at times): the menu shrunk 2 x 2 */
-static unsigned gf_err;
-static int gf_bg = -1;
+static int gf_bg = -1; /* the background made at the press */
 static int gf_alloc(void) {
   SceSize st = MENU_STAGE_FULL;
   SceUID u = ksceKernelAllocMemBlock("rtl_ps_menu_game", SCE_KERNEL_MEMBLOCK_TYPE_KERNEL_ROOT_RW, MENU_MEM_SIZE + st, NULL);
@@ -1210,7 +1072,6 @@ static int gf_alloc(void) {
   if (u < 0 || ksceKernelGetMemBlockBase(u, &b) < 0) {
     if (u >= 0)
       ksceKernelFreeMemBlock(u);
-    gf_err = (unsigned)u;
     return 0;
   }
   gf_uid = u;
@@ -1254,29 +1115,26 @@ static void gf_compose(uint32_t *buf, int y0, int y1, int xa, int xb) {
   ml_compose(buf, NULL, y0, y1, xa, xb, grid, gf_mem + MO_L, gf_mem + MO_F, icon, menu_focus, gf_mem + MO_SCRATCH);
   menu_to.p = NULL;
 }
-static void gf_copy(const uint32_t *buf, int y0, int y1, int xa, int xb) {
+/* one 2 x 2 block's average (a8b8g8r8, rounded) */
+static inline uint32_t gf_avg4(uint32_t a, uint32_t b, uint32_t c, uint32_t e) {
+  uint32_t lo = ((a & 0x00FF00FF) + (b & 0x00FF00FF) + (c & 0x00FF00FF) + (e & 0x00FF00FF) + 0x00020002) >> 2;
+  uint32_t hi = (((a >> 8) & 0x00FF00FF) + ((b >> 8) & 0x00FF00FF) + ((c >> 8) & 0x00FF00FF) + ((e >> 8) & 0x00FF00FF) +
+                 0x00020002) >> 2;
+  return (lo & 0x00FF00FF) | ((hi & 0x00FF00FF) << 8);
+}
+static void gf_copy(uint32_t *buf, int y0, int y1, int xa, int xb) {
   int w = xb - xa;
   if (gf_sc == 2) { /* rows in pairs, x even: each 2 x 2 averaged in place into the pair's first row */
     for (int y = y0; y + 1 < y1; y += 2) {
-      uint32_t *r0 = (uint32_t *)buf + (y - y0) * w, *r1 = r0 + w;
-      for (int x = 0; x + 1 < w; x += 2) {
-        uint32_t a = r0[x], b = r0[x + 1], c = r1[x], e = r1[x + 1];
-        uint32_t lo = ((a & 0x00FF00FF) + (b & 0x00FF00FF) + (c & 0x00FF00FF) + (e & 0x00FF00FF) + 0x00020002) >> 2;
-        uint32_t hi = (((a >> 8) & 0x00FF00FF) + ((b >> 8) & 0x00FF00FF) + ((c >> 8) & 0x00FF00FF) +
-                       ((e >> 8) & 0x00FF00FF) + 0x00020002) >> 2;
-        r0[x >> 1] = (lo & 0x00FF00FF) | ((hi & 0x00FF00FF) << 8);
-      }
-      int er = ig_copy_to(bt_pid, gf_base + (SceSize)(y >> 1) * gf_pitch * 4 + (SceSize)(xa >> 1) * 4, r0, (SceSize)(w >> 1) * 4);
-      if (er < 0 && !gf_err)
-        gf_err = (unsigned)er;
+      uint32_t *r0 = buf + (y - y0) * w, *r1 = r0 + w;
+      for (int x = 0; x + 1 < w; x += 2)
+        r0[x >> 1] = gf_avg4(r0[x], r0[x + 1], r1[x], r1[x + 1]);
+      ig_copy_to(ig_pid, gf_base + (SceSize)(y >> 1) * gf_pitch * 4 + (SceSize)(xa >> 1) * 4, r0, (SceSize)(w >> 1) * 4);
     }
     return;
   }
-  for (int y = y0; y < y1; y++) {
-    int e = ig_copy_to(bt_pid, gf_base + (SceSize)y * gf_pitch * 4 + (SceSize)xa * 4, buf + (y - y0) * w, (SceSize)w * 4);
-    if (e < 0 && !gf_err)
-      gf_err = (unsigned)e;
-  }
+  for (int y = y0; y < y1; y++)
+    ig_copy_to(ig_pid, gf_base + (SceSize)y * gf_pitch * 4 + (SceSize)xa * 4, buf + (y - y0) * w, (SceSize)w * 4);
 }
 static void gf_paint(int y0, int y1, int xa, int xb) {
   if (y0 < 0)
@@ -1306,11 +1164,9 @@ static void gf_paint(int y0, int y1, int xa, int xb) {
     gf_copy(buf, y, ye, xa, xb);
   }
 }
-static unsigned gf_move_us;
 static void gf_set_focus(int f) {
   if (f < 0 || f >= ML_ROWS || f == menu_focus)
     return;
-  SceUInt64 t0 = now_us();
   int a = ml_row_top(menu_focus) - 4, b = ml_row_top(f) - 4, h = ML_ROW_H + 8;
   if (gf_sc == 2) { /* whole 2 x 2 blocks */
     a &= ~1;
@@ -1334,11 +1190,9 @@ static void gf_set_focus(int f) {
     gf_paint(a, a + h, xa, xb);
     gf_paint(b, b + h, xa, xb);
   }
-  gf_move_us = (unsigned)(now_us() - t0);
 }
-/* the menu over the paused game: 1 = drawn */
-static int gf_open(char *base, int pitch, unsigned *cap_us, unsigned *comp_us, int *bg) {
-  gf_err = 0;
+/* the menu over the paused game: 1 = drawn (960 x 544, or 480 x 272 at half size) */
+static int gf_open(char *base, int pitch) {
   if (!ig_copy_to || !base || app_fmt != 0)
     return -1;
   if (app_w == ML_W && app_h == ML_H && pitch >= ML_W)
@@ -1352,39 +1206,35 @@ static int gf_open(char *base, int pitch, unsigned *cap_us, unsigned *comp_us, i
   gf_base = base;
   gf_pitch = pitch;
   gf_rows();
-  SceUInt64 t0 = now_us();
   menu_mem = gf_mem;
-  if (gf_bg == RTL_MENU_BG_OK) { /* made at the press: the same as the cover showed */
-    menu_bg = gf_bg;
-  } else {
-    menu_bg = menu_capture();
-  }
+  menu_bg = gf_bg == RTL_MENU_BG_OK ? gf_bg : menu_capture(); /* made at the press: the same as the cover showed */
   ml_bg_reset();
-  *bg = menu_bg;
-  SceUInt64 t1 = now_us();
   menu_focus = 0;
   gf_on = 1;
   gf_choice = 0;
   gf_paint(0, ML_H, 0, ML_W);
-  SceUInt64 t2 = now_us();
-  *cap_us = (unsigned)(t1 - t0);
-  *comp_us = (unsigned)(t2 - t1);
   return 1;
 }
-static volatile SceUInt64 bt_skip_until; /* our own PS press (LiveArea): not a bounce */
 
-static int bt_state;
-static SceUInt64 bt_t, bt_t1, bt_treq;
-/* at the press: the cover from the game's frame, then Resume asked of the plugin */
-static void bt_start(void) {
+/* The press, step by step (ig_state): 1 waiting for LiveArea, 4 waiting for
+ * the game, 2 the menu, 3 Resume, 5 Quit, 6/7 Go to LiveArea. */
+static volatile SceUInt64 ig_skip_until; /* our own PS press (Go to LiveArea): not a menu press */
+static int ig_state;
+static SceUInt64 ig_t, ig_t1, ig_treq;
+static void ig_end(void) {
+  gf_free();
+  ig_mute_pid = 0;
+  ig_cover = 0;
+  menu_linger = 0;
+  ig_state = 0;
+}
+/* at the press: the cover from the game's frame, then wait for LiveArea */
+static void ig_start(void) {
   ig_lookup();
-  SceUInt64 t0 = now_us();
   SceUID pid = app_last_pid;
-  const char *base = (const char *)app_base;
-  int pitch = app_pitch, w = app_w, h = app_h, fmt = app_fmt;
   /* the cover: in the kernel's own memory (one physical piece), not the
    * games' pool: it stays SceShell's frame, see-through, until SceShell sets
-   * its layer again (the next LiveArea), often through play (dev44) */
+   * its layer again (the next LiveArea), often through play */
   if (!menu_fb) {
     SceKernelAllocMemBlockKernelOpt opt;
     memset(&opt, 0, sizeof(opt));
@@ -1397,8 +1247,7 @@ static void bt_start(void) {
     if (u < 0 || ksceKernelGetMemBlockBase(u, &b) < 0 || ksceKernelVAtoPA(b, &pa) < 0) {
       if (u >= 0)
         ksceKernelFreeMemBlock(u);
-      pr_log("bounce: no memory for the cover (%08X): LiveArea as usual\n", (unsigned)u);
-      return;
+      return; /* no cover: PS shows LiveArea as usual */
     }
     mi_fb_kind = 4 | 8 | 128; /* half, no stage, kernel memory */
     menu_fb_uid = u;
@@ -1415,164 +1264,110 @@ static void bt_start(void) {
     menu_fb = b;
     menu_screens_t = now_us();
   }
-  bt_ghost = 0;
-  /* the cover: the menu's own background (the game's frame, blurred and
-   * darkened), half size; the menu itself, sharp, on the game's frame once
-   * it is paused. Composed in the kernel's (cached) memory, kept for the menu. */
-  unsigned err = 0;
-  int pic = 0;
+  ig_ghost = 0;
   gf_bg = -1;
-  if (!gf_alloc()) {
-    pr_log("bounce: no working memory (%08X): LiveArea as usual\n", gf_err);
-    return; /* the screen goes back at the next tidy */
-  }
+  if (!gf_alloc())
+    return; /* PS shows LiveArea as usual; the cover goes back at the next tidy */
+  /* the cover: the menu's own background (the game's frame, blurred and
+   * darkened), half size, composed in the kernel's (cached) memory */
   menu_mem = gf_mem;
   gf_bg = menu_capture();
   ml_bg_reset();
-  {
-    uint32_t *strip = (uint32_t *)(gf_mem + MO_STRIP), *fb = menu_fb;
-    const uint8_t *grid = gf_bg == RTL_MENU_BG_OK ? gf_mem + MO_GRID : NULL;
-    menu_strip = 1;
-    for (int y = 0; y < ML_H; y += 2) {
-      menu_strip_y = y;
-      ml_compose(strip, NULL, y, y + 2, 0, ML_W, grid, NULL, NULL, NULL, -1, gf_mem + MO_SCRATCH);
-      uint32_t *d = fb + (y >> 1) * MENU_HP;
-      for (int x = 0; x < ML_W; x += 2) {
-        uint32_t a = strip[x], b = strip[x + 1], c = strip[ML_W + x], e = strip[ML_W + x + 1];
-        uint32_t lo = ((a & 0x00FF00FF) + (b & 0x00FF00FF) + (c & 0x00FF00FF) + (e & 0x00FF00FF) + 0x00020002) >> 2;
-        uint32_t hi = (((a >> 8) & 0x00FF00FF) + ((b >> 8) & 0x00FF00FF) + ((c >> 8) & 0x00FF00FF) +
-                       ((e >> 8) & 0x00FF00FF) + 0x00020002) >> 2;
-        d[x >> 1] = (lo & 0x00FF00FF) | ((hi & 0x00FF00FF) << 8);
-      }
-    }
-    menu_strip = 0;
-    menu_flush(fb, MENU_HP * MENU_HH * 4);
-    pic = grid != NULL;
+  uint32_t *strip = (uint32_t *)(gf_mem + MO_STRIP), *fb = menu_fb;
+  const uint8_t *grid = gf_bg == RTL_MENU_BG_OK ? gf_mem + MO_GRID : NULL;
+  menu_strip = 1;
+  for (int y = 0; y < ML_H; y += 2) {
+    menu_strip_y = y;
+    ml_compose(strip, NULL, y, y + 2, 0, ML_W, grid, NULL, NULL, NULL, -1, gf_mem + MO_SCRATCH);
+    uint32_t *d = fb + (y >> 1) * MENU_HP;
+    for (int x = 0; x < ML_W; x += 2)
+      d[x >> 1] = gf_avg4(strip[x], strip[x + 1], strip[ML_W + x], strip[ML_W + x + 1]);
   }
-  (void)base; (void)pitch; (void)w; (void)h; (void)fmt;
+  menu_strip = 0;
+  menu_flush(fb, MENU_HP * MENU_HH * 4);
   menu_front = menu_fb;
-  bt_cover = 1; /* over LiveArea from its first frame */
-  bt_mute_pid = pid; /* the game's sound off from the press until it carries on */
+  ig_cover = 1;       /* over LiveArea from its first frame */
+  ig_mute_pid = pid;  /* the game's sound off from the press until it carries on */
   menu_hold_until = now_us() + MENU_HOLD_MAX_US;
-  bt_state = 1;
-  bt_kept = 0;
-  bt_t = now_us();
-  bt_pid = pid;
-  pr_log("bounce: press; cover (background only) %s (background %d, kind %u, error %08X) in %u ms; waiting for LiveArea\n",
-         pic ? "yes" : "no (grey)", gf_bg, (unsigned)mi_fb_kind, err, (unsigned)((bt_t - t0) / 1000));
+  ig_state = 1;
+  ig_t = now_us();
+  ig_pid = pid;
 }
-/* every poll while a bounce is under way: 1 = handled */
-static int bt_step(int b, int rise, const SceCtrlData *pad) {
+/* every poll while a press is under way: 1 = handled */
+static int ig_step(int b, int rise, const SceCtrlData *pad) {
   SceUInt64 t = now_us();
-  if (bt_state == 1) { /* LiveArea taking over: ask for the game back only once it has (1.11-dev37 asked at
-                         * once; the open landed while the game was still in front and did nothing) */
-    if (shell_drew_t > bt_t && t - shell_drew_t < 100 * 1000 && t - app_last_t > 50 * 1000) {
+  if (ig_state == 1) { /* LiveArea taking over: ask for the game back only once it has (asked at
+                        * once, the open landed while the game was still in front and did nothing) */
+    if (shell_drew_t > ig_t && t - shell_drew_t < 100 * 1000 && t - app_last_t > 50 * 1000) {
       menu_choose(RTL_MENU_RESUME);
-      bt_treq = now_us();
-      bt_state = 4;
-      pr_log("  LiveArea in front %u ms after the press; Resume asked\n", (unsigned)((bt_treq - bt_t) / 1000));
-    } else if (t - bt_t > 3 * 1000000ull) {
-      pr_log("  LiveArea didn't take over in 3 s (it drew %d): cover off\n", shell_drew_t > bt_t);
-      gf_free();
-      bt_mute_pid = 0;
-      bt_cover = 0;
-      bt_state = 0;
+      ig_treq = now_us();
+      ig_state = 4;
+    } else if (t - ig_t > 3 * 1000000ull) {
+      ig_end(); /* LiveArea didn't take over */
     }
     return 1;
   }
-  if (bt_state == 4) {
+  if (ig_state == 4) {
     /* the game drew after the request: it is back */
-    if (app_last_t > bt_treq + 30 * 1000 && menu_is_game(app_last_pid)) {
-      SceUInt64 tb = now_us();
-      int rs = ig_suspend ? ig_suspend(bt_pid, 0x1C) : -1;
+    if (app_last_t > ig_treq + 30 * 1000 && menu_is_game(app_last_pid)) {
+      int rs = ig_suspend ? ig_suspend(ig_pid, 0x1C) : -1;
       ksceKernelDelayThread(20 * 1000); /* its last frame handed over is the one shown */
-      unsigned cap_us = 0, comp_us = 0;
-      int bg = -1, r = rs >= 0 ? gf_open((char *)app_base, app_pitch, &cap_us, &comp_us, &bg) : -3;
+      int r = rs >= 0 ? gf_open((char *)app_base, app_pitch) : -3;
       /* the cover off: made see-through (alpha 0). Neither our call nor
-       * SceShell's own can empty its layer once the game is in front (dev41-43);
-       * the display blends that layer by alpha (dev43) */
-      SceUInt64 tq = now_us();
-      bt_cover = 0;
+       * SceShell's own can empty its layer once the game is in front; the
+       * display blends that layer by alpha */
+      ig_cover = 0;
       menu_linger = 0;
       if (menu_fb) {
         uint32_t *c = menu_fb;
         for (int i = 0; i < MENU_HP * MENU_HH; i++)
           c[i] = 0x00000000;
         menu_flush(c, MENU_HP * MENU_HH * 4);
-        bt_ghost = 1;
+        ig_ghost = 1;
       }
-      pr_log("  cover made see-through in %u ms\n", (unsigned)((now_us() - tq) / 1000));
-      pr_log("  game back %u ms after the press (%u after the request); paused %08X; menu %d (frame %dx%d fmt %X pitch %d, "
-             "scale %d, memory %s%s, background %d) read %u ms, drawn %u ms, error %08X; cover kept %d times\n",
-             (unsigned)((tb - bt_t) / 1000), (unsigned)((tb - bt_treq) / 1000), (unsigned)rs, r, app_w, app_h,
-             (unsigned)app_fmt, app_pitch, gf_sc, gf_mem ? "yes" : "NO", gf_stage ? " with stage" : "", bg,
-             cap_us / 1000, comp_us / 1000, gf_err, bt_kept);
       if (r < 0) {
         gf_free();
-        if (rs >= 0 && gf_emul) { /* no menu on this frame: LiveArea, as without the menu */
-          pr_log("  no menu on this frame: LiveArea instead\n");
-          bt_state = 6;
+        if (rs >= 0 && ig_emul) { /* no menu on this frame: LiveArea, as without the menu */
+          ig_state = 6;
           return 1;
         }
         if (rs >= 0 && ig_resume)
-          ig_resume(bt_pid);
-        bt_mute_pid = 0;
-        bt_state = 0;
+          ig_resume(ig_pid);
+        ig_end();
         return 1;
       }
-      if (gf_tget) {
-        SceUInt32 sm = 99;
-        int ge = gf_tget(0, &sm);
-        int se = 1;
-        if (ge >= 0 && sm == 0 && gf_tset)
-          se = gf_tset(0, 1);
-        pr_log("  touch sampling: %08X state %u%s %08X\n", (unsigned)ge, (unsigned)sm, sm == 0 ? ", turned on" : "", (unsigned)se);
+      /* touch: the driver's own samples (every other read is filtered by
+       * the panel's owner, the paused game); sampling on if it was off */
+      if (tp_get) {
+        SceUInt32 sm = 1;
+        if (tp_get(0, &sm) >= 0 && sm == 0 && tp_set)
+          tp_set(0, 1);
       }
-      if (cp_set && cp_ret > 0) {
-        cp_ret = cp_set((void *)cp_cb);
-        cp_ok = cp_ret >= 0;
-        if (cp_ret > 0)
-          cp_ret = 0;
-        pr_log("  touch driver callback set %08X\n", (unsigned)cp_ret);
-      }
-      if (gf_tenable) { /* PROBE dev49: the touch enable flag, front and back */
-        int e0 = gf_tenable(0, 1), e1 = gf_tenable(1, 1);
-        pr_log("  touch enable flag set: front %08X back %08X\n", (unsigned)e0, (unsigned)e1);
-      }
-      bt_state = 2;
-      bt_t1 = now_us();
-      menu_active_t = bt_t1;
+      if (tp_cb_set && !tp_cb_ok)
+        tp_cb_ok = tp_cb_set((void *)tp_cb) >= 0; /* stays until restart: it only reads */
+      ig_state = 2;
+      ig_t1 = now_us();
+      menu_active_t = ig_t1;
       menu_touch(0);
       return 1;
     }
-    if (t - bt_treq > 6 * 1000000ull) {
-      pr_log("  the game didn't come back in 6 s: cover off\n");
-      gf_free();
-      bt_mute_pid = 0;
-      bt_cover = 0;
-      menu_linger = 0;
-      bt_state = 0;
-    }
+    if (t - ig_treq > 6 * 1000000ull)
+      ig_end(); /* the game didn't come back */
     return 1;
   }
-  if (bt_state == 2) { /* the menu on the paused game */
-    menu_screens_tidy(); /* the cover stays while SceShell's layer shows it (bt_ghost) */
-    if (shell_drew_t > bt_t1) { /* LiveArea came (PS): the game must not stay paused by us */
-      gf_free();
-      int rr = ig_resume ? ig_resume(bt_pid) : -1;
-      bt_mute_pid = 0;
-      pr_log("  LiveArea came while the menu showed: our pause ended %08X\n", (unsigned)rr);
-      bt_state = 0;
+  if (ig_state == 2) { /* the menu on the paused game */
+    menu_screens_tidy(); /* the cover stays while SceShell's layer shows it (ig_ghost) */
+    if (shell_drew_t > ig_t1) { /* LiveArea came (PS): the game must not stay paused by us */
+      if (ig_resume)
+        ig_resume(ig_pid);
+      ig_end();
       return 1;
     }
-    if (!menu_pid || menu_pid != bt_pid) { /* the game ended */
-      gf_free();
-      bt_mute_pid = 0;
-      pr_log("  the game ended while the menu showed\n");
-      bt_state = 0;
+    if (!menu_pid || menu_pid != ig_pid) { /* the game ended */
+      ig_end();
       return 1;
     }
-    if (t - bt_t1 >= MENU_IGNORE_US) {
+    if (t - ig_t1 >= MENU_IGNORE_US) {
       static int stick_dir;
       static SceUInt64 stick_next;
       int ly = (pad->lx || pad->ly || pad->rx || pad->ry) ? pad->ly : 128;
@@ -1594,101 +1389,73 @@ static int bt_step(int b, int rise, const SceCtrlData *pad) {
       else if ((rise & SCE_CTRL_DOWN) || mv > 0)
         menu_set_focus(menu_focus + 1);
       else if (rise & menu_key_ok)
-        gf_why = "the confirm key", menu_choose(menu_row_choice[menu_focus]);
+        menu_choose(menu_row_choice[menu_focus]);
       else if (rise & menu_key_back)
-        gf_why = "the back key", menu_choose(RTL_MENU_RESUME);
+        menu_choose(RTL_MENU_RESUME);
       else if (rise & SCE_CTRL_TRIANGLE)
-        gf_why = "triangle", menu_choose(RTL_MENU_QUIT);
+        menu_choose(RTL_MENU_QUIT);
       if (!gf_choice)
         menu_touch(1);
-      if (gf_move_us) {
-        pr_log("  move drawn in %u ms (error %08X)\n", gf_move_us / 1000, gf_err);
-        gf_move_us = 0;
-      }
     }
+    /* a touch sets menu_active_t after t was read: t - menu_active_t would wrap */
     if (!gf_choice && t > menu_active_t && t - menu_active_t >= MENU_TIMEOUT_US)
-      gf_why = "30 s idle", gf_choice = RTL_MENU_RESUME;
+      gf_choice = RTL_MENU_RESUME;
     if (!gf_choice)
       return 1;
     int c = gf_choice;
-    pr_log("  chose %s after %u ms (by %s)\n", c == RTL_MENU_RESUME ? "Resume" : c == RTL_MENU_QUIT ? "Quit" : "LiveArea",
-           (unsigned)((t - bt_t1) / 1000), gf_why);
-    gf_why = "?";
     gf_free();
-    bt_t1 = now_us();
+    ig_t1 = now_us();
     if (c == RTL_MENU_QUIT) {
-      /* our pause ended first: a paused Adrenaline game (PS1, PSP) never closed
-       * (dev47: still there 4 s after, resuming then failed 80029004). The
-       * game stays muted until it is gone. */
-      int rq = ig_resume ? ig_resume(bt_pid) : -1;
+      /* our pause ends first: a paused Adrenaline game (PS1, PSP) never
+       * closed, and kept the Vita from powering off. The game stays muted
+       * until it is gone. */
+      if (ig_resume)
+        ig_resume(ig_pid);
       menu_choose(RTL_MENU_QUIT); /* black, the plugin closes the game */
-      pr_log("  Quit: our pause ended first %08X\n", (unsigned)rq);
-      bt_state = 5;
+      ig_state = 5;
     } else if (c == RTL_MENU_LIVEAREA) {
-      bt_state = 6;
+      ig_state = 6;
     } else {
-      bt_state = 3;
+      ig_state = 3;
     }
     return 1;
   }
-  if (bt_state == 3) { /* Resume: once the keys are up, the game carries on */
+  if (ig_state == 3) { /* Resume: once the keys are up, the game carries on */
     if (b & 0x0001FFFF)
       return 1;
-    SceUInt64 tlast = app_last_t, t4 = now_us();
-    int rr = ig_resume ? ig_resume(bt_pid) : -1;
-    bt_mute_pid = 0;
-    int drew = -1;
-    for (int i = 0; i < 50; i++) {
-      if (app_last_t != tlast) {
-        drew = (int)((now_us() - t4) / 1000);
-        break;
-      }
-      ksceKernelDelayThread(20 * 1000);
-    }
-    pr_log("  resume %08X; the game drew again after %d ms\n", (unsigned)rr, drew);
-    bt_state = 0;
+    if (ig_resume)
+      ig_resume(ig_pid);
+    ig_end();
     return 1;
   }
-  if (bt_state == 5) { /* Quit: the game should go */
-    if (!menu_pid || menu_pid != bt_pid) {
-      pr_log("  the game closed %u ms after Quit\n", (unsigned)((t - bt_t1) / 1000));
-      bt_mute_pid = 0;
-      bt_state = 0;
-    } else if (t - bt_t1 > 4 * 1000000ull) {
-      pr_log("  the game still there 4 s after Quit\n");
-      bt_mute_pid = 0;
-      bt_state = 0;
-    }
+  if (ig_state == 5) { /* Quit: the game should go */
+    if (!menu_pid || menu_pid != ig_pid || t - ig_t1 > 4 * 1000000ull)
+      ig_end();
     return 1;
   }
-  if (bt_state == 6) { /* LiveArea: once the keys are up, a PS press of our own */
+  if (ig_state == 6) { /* Go to LiveArea: once the keys are up, a PS press of our own */
     if (b & 0x0001FFFF)
       return 1;
-    bt_skip_until = now_us() + 1500 * 1000;
-    int re = gf_emul ? gf_emul(0, 0, 0, SCE_CTRL_PSBUTTON, 10) : -1;
-    bt_t1 = now_us();
-    pr_log("  LiveArea: PS pressed for us %08X\n", (unsigned)re);
-    bt_state = re >= 0 ? 7 : 3;
+    ig_skip_until = now_us() + 1500 * 1000;
+    int re = ig_emul ? ig_emul(0, 0, 0, SCE_CTRL_PSBUTTON, 10) : -1;
+    ig_t1 = now_us();
+    ig_state = re >= 0 ? 7 : 3;
     return 1;
   }
-  if (bt_state == 7) { /* waiting for LiveArea */
-    if (shell_drew_t > bt_t1 || t - bt_t1 > 2 * 1000000ull) {
-      int came = shell_drew_t > bt_t1;
-      if (came) { /* told now, not at the choice: the game was still in front then, and the plugin took
-                   * that as "back in from LiveArea", so closing it opened the launcher (dev45) */
+  if (ig_state == 7) { /* waiting for LiveArea */
+    if (shell_drew_t > ig_t1 || t - ig_t1 > 2 * 1000000ull) {
+      if (shell_drew_t > ig_t1) { /* told now, not at the choice: the game was still in front then, and the
+                                   * plugin took that as "back in from LiveArea", so closing it opened the launcher */
         menu_choice = RTL_MENU_LIVEAREA;
         if (menu_evf >= 0)
           ksceKernelSetEventFlag(menu_evf, 1);
       }
-      int rr = ig_resume ? ig_resume(bt_pid) : -1;
-      bt_mute_pid = 0;
-      pr_log("  %s %u ms after; our pause ended %08X\n", came ? "LiveArea came" : "LiveArea DIDN'T come",
-             (unsigned)((t - bt_t1) / 1000), (unsigned)rr);
-      bt_state = 0;
+      if (ig_resume)
+        ig_resume(ig_pid);
+      ig_end();
     }
     return 1;
   }
-  (void)rise;
   return 0;
 }
 
@@ -1697,13 +1464,8 @@ static void menu_poll(void) {
   static int prev;
   static SceUInt64 ps_down;
   if (!menu_ready || (!menu_pid && !menu_on && !menu_hold_until)) {
-    if (bt_state) { /* PROBE: the game ended (or disarmed) mid-bounce */
-      pr_log("  the game ended or was disarmed (state %d)%s\n", bt_state, bt_state == 5 ? ": Quit done" : "");
-      gf_free();
-      bt_mute_pid = 0;
-      bt_cover = 0;
-      bt_state = 0;
-    }
+    if (ig_state) /* the game ended (or disarmed) mid-press */
+      ig_end();
     prev = 0;
     ps_down = 0;
     menu_pressing = 0;
@@ -1717,33 +1479,7 @@ static void menu_poll(void) {
   int rise = b & ~prev, fall = prev & ~b;
   prev = b;
   SceUInt64 t = now_us();
-  if (!bt_state && !menu_on && menu_touch_peek) { /* PROBE dev49: does the kernel's read see a finger in play? */
-    static unsigned char tp[0x90];
-    static int pl_n, pl_logged;
-    for (int port = 0; port < 2; port++) {
-      memset(tp, 0, sizeof(tp));
-      int pr = menu_touch_peek((SceUInt32)port, tp, 1);
-      int pn = pr > 0 ? (int)*(uint32_t *)(tp + 12) : 0;
-      int key = port * 2 + (pn > 0);
-      if (port == 0 ? (pn > 0) != (pl_n & 1) : 0) {
-        if (pl_logged < 30) {
-          pr_log("play touch (game %s): front peek %d, reports %d, x %d y %d\n", menu_is_game(app_last_pid) ? "in front" : "not in front",
-                 pr, pn, *(int16_t *)(tp + 18), *(int16_t *)(tp + 20));
-          pl_logged++;
-        }
-        pl_n = (pl_n & ~1) | (pn > 0);
-      }
-      if (port == 1 && (pn > 0) != ((pl_n >> 1) & 1)) {
-        if (pl_logged < 30) {
-          pr_log("play touch: back peek %d, reports %d\n", pr, pn);
-          pl_logged++;
-        }
-        pl_n = (pl_n & ~2) | ((pn > 0) << 1);
-      }
-      (void)key;
-    }
-  }
-  if (bt_step(b, rise, &pad)) /* PROBE */
+  if (ig_step(b, rise, &pad))
     return;
 
   if (menu_hold_until && (!(b & 0x0001FFFF) || t >= menu_hold_until))
@@ -1768,11 +1504,11 @@ static void menu_poll(void) {
       int front = (game_last && (t - app_last_t < MENU_GAME_FRONT_US || t - shell_drew_t >= MENU_SHELL_IDLE_US)) ||
                   (menu_pid && !game_drew);
       ps_down = menu_pid && !on && front ? t : 0;
-      if (ps_down || t < bt_skip_until) { /* PROBE: the bounce instead of the menu (not on our own press) */
-        int go = ps_down && t >= bt_skip_until;
+      if (ps_down || t < ig_skip_until) { /* the menu on the game's frame (not on our own press) */
+        int go = ps_down && t >= ig_skip_until;
         ps_down = 0;
         if (go)
-          bt_start();
+          ig_start();
         return;
       }
       /* the screen first: 2 MB in one piece, the harder to find (1.11-dev19
@@ -2030,9 +1766,9 @@ int rtlMenuPoll(void) {
   return r;
 }
 
-/* 0x010D (PROBE): the plugin's worker sleeps here instead of a plain delay,
+/* 0x010D: the plugin's worker sleeps here instead of a plain delay,
  * woken at once when a choice waits (the Resume of a PS press came up to
- * 200 ms late, 1.11-dev44). 1: a choice waits. */
+ * 200 ms late). 1: a choice waits. */
 int rtlMenuWait(unsigned int us) {
   uint32_t state;
   ENTER_SYSCALL(state);
@@ -2046,31 +1782,6 @@ int rtlMenuWait(unsigned int us) {
       ksceKernelDelayThread(to);
     }
     r = menu_choice ? 1 : 0;
-  }
-  EXIT_SYSCALL(state);
-  return r;
-}
-
-/* 0x010C (PROBE): a SceShell thread of the plugin waits here, up to 100 ms
- * a call, and empties SceShell's layer when asked: only a call from
- * SceShell's own process changes what its layer shows. */
-int rtlShellService(void) {
-  uint32_t state;
-  ENTER_SYSCALL(state);
-  int r = -1;
-  if (shell_pid && ksceKernelGetProcessId() == shell_pid) {
-    r = 0;
-    for (int i = 0; i < 20 && !bt_drop_req; i++)
-      ksceKernelDelayThread(5 * 1000);
-    if (bt_drop_req) {
-      bt_drop_ret = TAI_CONTINUE(int, ref, menu_head, SHELL_LAYER, NULL, 0); /* at once (dev42 asked for the next frame: no change seen) */
-      shell_shown = 0;
-      menu_layer_ours = 0;
-      menu_layer_t = now_us();
-      bt_drop_t = now_us();
-      bt_drop_req = 0;
-      r = 1;
-    }
   }
   EXIT_SYSCALL(state);
   return r;

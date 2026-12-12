@@ -1,6 +1,6 @@
 # PS menu timings (test builds dev44–dev55, December 2026)
 
-Measured on a Vita with the kernel plugin's probe log (`kprobe.txt`), in FAKE-08, Mario Kart (RetroArch) and Adrenaline (PS1). Times are from the PS press unless noted.
+Measured on a Vita with the test builds' probe log (removed since), in FAKE-08, Mario Kart (RetroArch) and Adrenaline (PS1). Times are from the PS press unless noted.
 
 | Step | Time |
 |---|---|

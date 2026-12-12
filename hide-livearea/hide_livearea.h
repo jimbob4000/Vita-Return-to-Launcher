@@ -17,10 +17,8 @@ int rtlHideMute(unsigned int ms);
  * app since the watch was set: the launcher is starting a game, not quitting. */
 int rtlHideLaunched(void);
 #define RTL_HIDE_LAUNCH_VER 0x010B
-/* 0x010C (PROBE): rtlShellService, called in a loop by a SceShell thread */
-#define RTL_SHELL_SVC_VER 0x010C
-int rtlShellService(void);
-/* 0x010D (PROBE): the worker's sleep, woken when a menu choice waits */
+/* 0x010D: the worker's sleep, woken at once when a menu choice waits
+ * (0x010C was a test build only). */
 #define RTL_MENU_WAIT_VER 0x010D
 int rtlMenuWait(unsigned int us);
 /* 0x010A: screen readers (ksceDisplayGetProcFrameBufInternal, e.g. udcd_uvc)

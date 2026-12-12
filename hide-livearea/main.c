@@ -200,8 +200,8 @@ static int m_open(int type, int len, int freq, int mode) {
 }
 
 static int m_output(int port, const void *buf) {
-  SceUID bm = bt_mute_pid;
-  if (bm && buf && ksceKernelGetProcessId() == bm) { /* PROBE: the game's sound while the bounce runs */
+  SceUID bm = ig_mute_pid;
+  if (bm && buf && ksceKernelGetProcessId() == bm) { /* the game's sound, from the PS press until it carries on */
     for (int i = 0; i < MUTE_PORTS; i++) {
       int b = mports[i].bytes;
       if (b && mports[i].pid == bm && mports[i].port == port) {
@@ -212,7 +212,7 @@ static int m_output(int port, const void *buf) {
       }
     }
   }
-  if ((on || menu_on || menu_pressing || mute_until || bt_state) && buf) { /* PROBE: LiveArea's sounds through the whole bounce (dev45: its opening sound came at the press) */
+  if ((on || menu_on || menu_pressing || mute_until || ig_state) && buf) { /* LiveArea's sounds through the whole PS press (its opening sound came at the press) */
     if (mute_until && !on && now_us() >= mute_until)
       mute_until = 0; /* the boot mute ran out */
     SceUID sp = shell_pid, me = ksceKernelGetProcessId();

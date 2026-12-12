@@ -22,5 +22,4 @@ RtlHideLiveArea:
         - rtlMenuInfo
         - rtlHideMute
         - rtlHideLaunched
-        - rtlShellService
         - rtlMenuWait
