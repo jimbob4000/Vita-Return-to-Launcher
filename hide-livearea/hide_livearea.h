@@ -58,8 +58,11 @@ int rtlHideState(void);
  * screen, -3 a bad screen image, -4 - 16 x (input hooks that took) too few
  * input hooks. rtlMenuPoll() returns the choice made since the last call
  * (RTL_MENU_RESUME, _QUIT, _LIVEAREA or 0), plus RTL_MENU_SHOWING while it
- * shows. On quit the black screen is already on. */
+ * shows. On quit the black screen is already on. 1.11: rtlMenuArm(RTL_MENU_OFF)
+ * is off, as 0 (the menu's screen is only taken at a press and given back
+ * after it). */
 int rtlMenuArm(int pid);
+#define RTL_MENU_OFF (-1)
 int rtlMenuPoll(void);
 #define RTL_MENU_VER      0x0105
 #define RTL_MENU_RESUME   1
@@ -76,7 +79,9 @@ int rtlMenuPoll(void);
  *   RTL_MENU_LAYER_ICON    128 x 128 premultiplied A8B8G8R8 (y, rows unused)
  *   RTL_MENU_LAYER_BUILTIN the built-in screen again (English, no icon)
  *   RTL_MENU_LAYER_SPAN    the rows span x = y .. rows (for touch)
- * 0, or < 0: -2 bad arguments, -4 copy failed, -5 the menu is showing.
+ * 0, or < 0: -2 bad arguments (L and F: also out of order), -4 copy
+ * failed, -5 the menu is showing, -6 L or F too big to keep (1.11: kept
+ * compressed; the built-in screen stays).
  * Four arguments at most: a call from user space passes only r0-r3 (a
  * fifth came through as garbage in 1.6-dev1/dev2).
  * While the menu shows: up/down or a touch move the highlight, ✕ or a tap
@@ -104,7 +109,12 @@ int rtlMenuLayer(int which, int y, int rows, const void *px);
  * the last touch (count, x, y), 5 the panel's own answer, 6-8 microseconds
  * to read the game's picture, to draw the menu, to move the highlight; 9
  * the stick's up-down seen: lowest | highest << 8 | source << 16 (1
- * LiveArea's reads, 2 our own). */
+ * LiveArea's reads, 2 our own). 1.11: 10 PS presses left to LiveArea for
+ * want of memory, 11 the art kept: L's bytes | F's << 16, 12 / 13 the
+ * last refusal for the working memory / a screen, 14 the screens' memory
+ * at the last press (1 video, 2 main; + 4 half size, + 8 no off-screen
+ * area for highlight moves), 15 1 while the
+ * screen is held, 16 the display's error for a half-size screen (0 none). */
 int rtlMenuInfo(int k);
 #define RTL_MENU_INFO_VER 0x0108
 

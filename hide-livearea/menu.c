@@ -21,10 +21,47 @@
  * A long PS press (the quick menu) and anything outside an armed game leave
  * LiveArea alone. */
 #include <psp2kern/registrymgr.h>
+static const uint8_t *menu_row(int k, int y); /* L and F a row at a time (below) */
+#define ML_L_ROW(L, y) ((void)(L), menu_row(0, (y)))
+#define ML_F_ROW(F, y) ((void)(F), menu_row(1, (y)))
+static int menu_strip; /* 1: ml_compose writes into a two-row strip (half-size screen) */
+/* Off the screen (a highlight move): drawn into menu_to, a rectangle of the
+ * screen stride wide whose top-left is screen pixel (ox, oy), then copied
+ * onto the screen at once (one screen: drawn on it directly, the rows were
+ * seen being redrawn, 1.11-dev25). */
+static struct {
+  uint32_t *p; /* NULL: the screen itself */
+  int stride, ox, oy;
+} menu_to;
+static inline uint32_t *menu_dst_row(uint32_t *fb, int y);
+#define ML_DST_ROW(fb, y) menu_dst_row((fb), (y))
 #include "menu_layers.h"
+static inline uint32_t *menu_dst_row(uint32_t *fb, int y) {
+  if (menu_strip)
+    return fb + (y & 1) * ML_W;
+  if (menu_to.p) /* x from ox on: the pointer may start before the rectangle, inside the same block */
+    return menu_to.p + (y - menu_to.oy) * menu_to.stride - menu_to.ox;
+  return fb + y * ML_W;
+}
 #include "menu/menu_layers_en.h"
 
-#define MENU_FB_SIZE 0x200000           /* 960 x 544 x 4, in 256 KiB steps */
+/* 1.11-dev23: when 2 MB isn't free at the press (emulators: FAKE-08,
+ * DaedalusX64, DS Vita often left none), a half-size screen the display
+ * stretches to the full screen: drawn full size two rows at a time, each
+ * 2 x 2 pixels averaged into one. */
+#define MENU_HW 480
+#define MENU_HP 512 /* its rows in memory: the display refused a pitch of 480 (0x80290001, 1.11-dev24); 64-pixel steps */
+#define MENU_HH 272
+/* The working memory (MENU_MEM_SIZE) shares the screen's block, right
+ * after the picture: 1.11-dev23 asked for it apart (kernel root memory),
+ * and in FAKE-08 and DaedalusX64 the screen was had but that wasn't. */
+#define MENU_FB_AREA (((ML_W * ML_H * 4) + 0xFFF) & ~0xFFF)
+#define MENU_HALF_AREA (((MENU_HP * MENU_HH * 4) + 0xFFF) & ~0xFFF)
+/* ... and after it the off-screen area for a highlight move: the old row and
+ * the new one, rows up to MENU_STAGE_W wide (wider: drawn on the screen) */
+#define MENU_STAGE_W 640
+#define MENU_STAGE_FULL (((2 * (ML_ROW_H + 8) * MENU_STAGE_W * 4) + 0xFFF) & ~0xFFF)
+#define MENU_STAGE_HALF (((2 * ((ML_ROW_H + 8) / 2) * (MENU_STAGE_W / 2) * 4) + 0xFFF) & ~0xFFF)
 #define MENU_SHORT_PRESS_US (600 * 1000) /* longer: the quick menu */
 #define MENU_GAME_FRONT_US (400 * 1000)  /* the game drew this recently */
 #define MENU_SHELL_IDLE_US (400 * 1000)  /* LiveArea hasn't drawn for this long */
@@ -39,11 +76,37 @@
 #define MENU_DRAW_COVER_MS 600 /* black from PS release until the menu is drawn */
 #define MENU_SRC_MAX_W 1920 /* game frames wider than this: no picture */
 
-/* the layers and the background's working memory, in one block */
-#define MO_L 0
-#define MO_F (MO_L + ML_L_BYTES)
-#define MO_ICON (MO_F + ML_F_BYTES)
-#define MO_GRID (MO_ICON + ML_ICON_BYTES)
+/* 1.11: memory. Held all the time (menu_art_mem, about 176 KB): the
+ * plugin's art, L and F compressed as they arrive, and the icon. Held only
+ * from a PS press until the menu has closed (menu_mem, about 125 KB): where
+ * each row of L and F starts, one row of each unpacked at a time, and the
+ * background's working memory (1.11-dev20 unpacked L and F whole, 1.1 MB:
+ * in FAKE-08 that no longer fitted beside the screen), in one block with
+ * the screen (2 MB, else half size, 512 KB; video memory, else main memory
+ * in one piece), given back once the display has stopped using it
+ * (menu_screens_tidy). Measured: two screens
+ * held from boot (1.11-dev18, 4 MB of video memory) broke AC III even
+ * without capture (screens missing, then a crash; with the menu off it
+ * played on); two at the press were refused (1.11-dev17), but one 2 MB
+ * block was free at every press (1.11-dev18-fbprobe: FAKE-08 main memory,
+ * AC III video memory). Measured 1.11-dev13: the
+ * whole 1.2 MB held from boot left too little kernel memory for AC III
+ * with udcd_uvc capturing (the game failed to load, C1-9322-6, or the Vita
+ * restarted); without it, it loaded. If it can't be had at a press, the
+ * press is LiveArea's, as without the menu. */
+#define ART_L_MAX 0x10000 /* measured with the Mac preview: 19-29 KB, any language */
+#define ART_F_MAX 0xC000  /* 12-16 KB */
+#define ART_ICON 0
+#define ART_RLE_L (ART_ICON + ML_ICON_BYTES)
+#define ART_RLE_F (ART_RLE_L + ART_L_MAX)
+#define ART_MEM_SIZE (((ART_RLE_F + ART_F_MAX) + 0xFFF) & ~0xFFF)
+/* the menu's working memory, in one block */
+#define MO_L 0                          /* one row of L, unpacked */
+#define MO_F (MO_L + ML_W * 2)          /* one of F */
+#define MO_LIDX (MO_F + ML_W * 2)       /* where each row starts in L's runs */
+#define MO_FIDX (MO_LIDX + ML_L_H * 4)  /* ... and in F's */
+#define MO_STRIP (MO_FIDX + ML_F_H * 4)  /* two full-size rows, for the half-size screen */
+#define MO_GRID (MO_STRIP + ML_W * 4 * 2)
 #define MO_GTMP (MO_GRID + ML_GW * ML_GH * 3)
 #define MO_SUMS (MO_GTMP + ML_GW * ML_GH * 3)
 #define MO_ROW (MO_SUMS + ML_GW * ML_GH * 3 * 2)
@@ -51,14 +114,27 @@
 #define MO_END (MO_SCRATCH + ML_SCRATCH_BYTES)
 #define MENU_MEM_SIZE ((MO_END + 0xFFF) & ~0xFFF)
 
-/* Two screens: the one shown (menu_front) is never drawn into; a change is
- * drawn into the other, then they swap (1.7-dev1 drew into the shown one:
- * the highlight seemed to slide). */
-static SceUID menu_fb_uid = -1, menu_fb2_uid = -1, menu_mem_uid = -1;
+/* One screen (1.11-dev19): menu_fb2 and menu_front are the same block, and
+ * a highlight move draws into the screen shown (1.7-dev1 did too: the
+ * highlight seemed to slide; rows are now drawn into memory first, then
+ * copied). Two (1.8-1.11-dev18) needed memory a game can miss. */
+static SceUID menu_fb_uid = -1, menu_fb2_uid = -1;
 static void *menu_fb, *menu_fb2;
 static void *volatile menu_front;
 static uintptr_t menu_fb_pa, menu_fb2_pa; /* physical: for screen readers */
 static volatile int menu_black_ok;        /* menu_fb2 is all black */
+static volatile int menu_half;            /* the screen is half size (480 x 272) */
+static SceSize menu_fb_area;              /* where the working memory starts in the screen's block */
+static uint32_t *menu_stage;              /* the off-screen area, NULL if the block has none */
+static volatile int mi_frame_err;         /* the display's answer to our half-size screen, if an error */
+static inline int menu_fb_w(void) { return menu_half ? MENU_HW : ML_W; }
+static inline int menu_fb_pitch(void) { return menu_half ? MENU_HP : ML_W; }
+static inline int menu_fb_h(void) { return menu_half ? MENU_HH : ML_H; }
+/* SceShell's layer: whether its last frame was one of our screens (1) or
+ * anything else (LiveArea's own, or none), since when (menu_layer_t), its
+ * head; and when the screens were taken */
+static volatile int menu_layer_ours, menu_head;
+static volatile SceUInt64 menu_layer_t, menu_screens_t;
 static int menu_sync_y0 = -1, menu_sync_y1; /* rows the hidden screen still lacks */
 /* rtlMenuInfo: what touch and timing looked like (1.7-dev2: the log) */
 static volatile int mi_touch_samples, mi_touch_n, mi_touch_x, mi_touch_y, mi_peek;
@@ -70,7 +146,20 @@ static volatile SceUInt64 sh_touch_t;
 static volatile int sh_ly = -1;
 static volatile SceUInt64 sh_ly_t;
 static volatile int mi_ly_min = 255, mi_ly_max = 0, mi_ly_src; /* 1 LiveArea's, 2 ours */
-static unsigned char *menu_mem;
+static unsigned char *menu_mem;      /* working memory: from a PS press until the menu closes */
+static unsigned char *menu_art_mem;  /* the plugin's art, compressed, and the icon */
+static SceUID menu_art_uid = -1;
+static volatile unsigned mi_nomem;   /* PS presses left to LiveArea: no working memory */
+static volatile int mi_err_work, mi_err_fb, mi_fb_kind; /* why (the last refusal); the screens' memory: 1 video, 2 main */
+/* the plugin's L and F as it sends them, compressed like the built-in ones
+ * (compressed as it arrives): a band at a time, top to bottom */
+static struct {
+  unsigned len, cap;
+  int next_y, done, full;
+  unsigned run;
+  unsigned char a, g;
+} menu_art[2];
+static int menu_art_ok; /* both complete and the span given: use them, else the built-in screen */
 static int menu_ready;
 static int menu_err = -2; /* why not ready: -2 no memory, -3 bad image, -4 no input hooks */
 static volatile SceUID menu_pid, menu_guid; /* armed game, 0 = off */
@@ -127,6 +216,13 @@ static int menu_frame(int head, int index, const SceDisplayFrameBuf *p, int sync
   }
   if (index == SHELL_LAYER && p && pid == shell_pid)
     shell_drew_t = now_us(); /* measured: none while a game is in front */
+  if (index == SHELL_LAYER && pid == shell_pid) {
+    menu_head = head;
+    if (menu_layer_ours) { /* unless one of ours goes again, below */
+      menu_layer_ours = 0;
+      menu_layer_t = now_us();
+    }
+  }
   if (menu_cover_until && index == SHELL_LAYER && p && pid == shell_pid) {
     if (now_us() < menu_cover_until) { /* LiveArea, while the menu is drawn: black instead */
       shell_shown = 1;
@@ -137,7 +233,7 @@ static int menu_frame(int head, int index, const SceDisplayFrameBuf *p, int sync
   }
   if (menu_linger && !on)
     menu_linger = 0; /* the game is back (or the cover timed out) */
-  if (!(menu_on || menu_linger) || index != SHELL_LAYER || !p || pid != shell_pid || !menu_ready)
+  if (!(menu_on || menu_linger) || index != SHELL_LAYER || !p || pid != shell_pid || !menu_ready || !menu_fb)
     return 0;
   if (p->width != ML_W || p->height != ML_H)
     return 0; /* not the screen size it was drawn for: LiveArea as is */
@@ -149,10 +245,18 @@ static int menu_frame(int head, int index, const SceDisplayFrameBuf *p, int sync
   SceDisplayFrameBuf *fbp = &fbs[menu_front == menu_fb2];
   *fbp = *p;
   fbp->base = menu_front;
-  fbp->pitch = ML_W;
+  fbp->pitch = (unsigned)menu_fb_pitch();
+  fbp->width = (unsigned)menu_fb_w(); /* half size: the display stretches it */
+  fbp->height = (unsigned)menu_fb_h();
   fbp->pixelformat = SCE_DISPLAY_PIXELFORMAT_A8B8G8R8;
   shell_shown = 2;
+  if (!menu_layer_ours) {
+    menu_layer_ours = 1;
+    menu_layer_t = now_us();
+  }
   *ret = TAI_CONTINUE(int, ref, head, index, fbp, sync);
+  if (*ret < 0 && menu_half)
+    mi_frame_err = *ret;
   return 1;
 }
 
@@ -262,27 +366,251 @@ static void menu_flush(void *p, unsigned len) {
 }
 
 
-static int menu_unrle(const unsigned char *rle, unsigned n, unsigned char *out, unsigned bytes) {
-  unsigned o = 0;
+/* L and F stay compressed (runs of run-1, a, g); the menu unpacks a row
+ * when it draws it. Indexed at a press: for each row, the run its first
+ * pixel is in (byte offset << 8) and how many of that run's pixels belong
+ * to the rows before (< 256). 0 if the runs don't cover the layer exactly. */
+static const unsigned char *menu_rle_src[2];
+static unsigned menu_rle_n[2];
+static int menu_row_have[2] = {-1, -1}; /* the row unpacked now */
+
+static int menu_row_index(int k, const unsigned char *rle, unsigned n) {
+  int rows = k ? ML_F_H : ML_L_H, r = 0;
+  uint32_t *idx = (uint32_t *)(menu_mem + (k ? MO_FIDX : MO_LIDX));
+  unsigned px = 0;
   for (unsigned i = 0; i + 2 < n; i += 3) {
     unsigned run = rle[i] + 1u;
-    if (o + run * 2 > bytes)
-      return 0;
-    while (run--) {
-      out[o++] = rle[i + 1];
-      out[o++] = rle[i + 2];
+    while (r < rows && (unsigned)r * ML_W < px + run) {
+      idx[r] = (uint32_t)(i << 8) | ((unsigned)r * ML_W - px);
+      r++;
     }
+    px += run;
   }
-  return o == bytes;
+  menu_rle_src[k] = rle;
+  menu_rle_n[k] = n;
+  menu_row_have[k] = -1;
+  return r == rows && px == (unsigned)rows * ML_W;
+}
+
+static const uint8_t *menu_row(int k, int y) {
+  unsigned char *out = menu_mem + (k ? MO_F : MO_L);
+  int r = y - (k ? ML_F_Y0 : ML_L_Y0);
+  if (r == menu_row_have[k])
+    return out;
+  uint32_t e = ((const uint32_t *)(menu_mem + (k ? MO_FIDX : MO_LIDX)))[r];
+  const unsigned char *s = menu_rle_src[k];
+  unsigned i = e >> 8, skip = e & 0xFF, o = 0, n = menu_rle_n[k];
+  while (o < ML_W * 2 && i + 2 < n) {
+    unsigned run = s[i] + 1u - skip;
+    unsigned char a = s[i + 1], g = s[i + 2];
+    skip = 0;
+    while (run-- && o < ML_W * 2) {
+      out[o++] = a;
+      out[o++] = g;
+    }
+    i += 3;
+  }
+  while (o < ML_W * 2) /* short: transparent (the index checked it covers) */
+    out[o++] = 0;
+  menu_row_have[k] = r;
+  return out;
 }
 
 /* the built-in screen: English rows, no icon or name */
-static int menu_builtin(void) {
+static void menu_builtin(void) {
+  menu_art_ok = 0;
   menu_icon_ok = 0;
   menu_x0 = 260;
   menu_x1 = 700;
-  return menu_unrle(menu_l_rle, sizeof(menu_l_rle), menu_mem + MO_L, ML_L_BYTES) &&
-         menu_unrle(menu_f_rle, sizeof(menu_f_rle), menu_mem + MO_F, ML_F_BYTES);
+  for (int k = 0; k < 2; k++) {
+    menu_art[k].len = menu_art[k].run = 0;
+    menu_art[k].done = menu_art[k].full = 0;
+    menu_art[k].next_y = k ? ML_F_Y0 : ML_L_Y0;
+  }
+}
+
+static int menu_art_flush(int k) {
+  if (!menu_art[k].run)
+    return 1;
+  unsigned char *o = menu_art_mem + (k ? ART_RLE_F : ART_RLE_L) + menu_art[k].len;
+  if (menu_art[k].len + 3 > menu_art[k].cap) {
+    menu_art[k].full = 1;
+    return 0;
+  }
+  o[0] = (unsigned char)(menu_art[k].run - 1);
+  o[1] = menu_art[k].a;
+  o[2] = menu_art[k].g;
+  menu_art[k].len += 3;
+  menu_art[k].run = 0;
+  return 1;
+}
+
+/* Band y .. y + rows - 1 of L (k 0) or F (1), from the plugin: 0, or -2 out
+ * of order, -4 unreadable, -6 too big compressed (the plugin then sends
+ * the built-in screen again). */
+static int menu_art_band(int k, int y, int rows, const unsigned char *px) {
+  static unsigned char line[ML_W * 2];
+  int b0 = k ? ML_F_Y0 : ML_L_Y0, bh = k ? ML_F_H : ML_L_H;
+  if (y == b0) { /* a new layer */
+    menu_art_ok = 0;
+    menu_art[k].len = menu_art[k].run = 0;
+    menu_art[k].done = menu_art[k].full = 0;
+    menu_art[k].next_y = b0;
+  }
+  if (y != menu_art[k].next_y || menu_art[k].done)
+    return -2;
+  for (int r = 0; r < rows; r++) {
+    if (ksceKernelCopyFromUser(line, px + (SceSize)r * ML_W * 2, sizeof(line)) < 0)
+      return -4;
+    for (int x = 0; x < ML_W; x++) {
+      unsigned char a = line[x * 2], g = line[x * 2 + 1];
+      if (menu_art[k].run && menu_art[k].run < 256 && a == menu_art[k].a && g == menu_art[k].g) {
+        menu_art[k].run++;
+        continue;
+      }
+      if (!menu_art_flush(k))
+        return -6;
+      menu_art[k].a = a;
+      menu_art[k].g = g;
+      menu_art[k].run = 1;
+    }
+  }
+  menu_art[k].next_y = y + rows;
+  if (menu_art[k].next_y == b0 + bh) {
+    if (!menu_art_flush(k))
+      return -6;
+    menu_art[k].done = 1;
+  }
+  return 0;
+}
+
+/* The working memory, with where each row of L and F starts: at a PS
+ * press, in the screen's block (menu_screens_get first). 0: none. */
+static int menu_work_get(void) {
+  if (menu_mem)
+    return 1;
+  if (!menu_fb || !menu_fb_area) {
+    mi_err_work = -1;
+    return 0;
+  }
+  menu_mem = (unsigned char *)menu_fb + menu_fb_area; /* in the screen's block */
+  int ok = menu_art_ok && menu_row_index(0, menu_art_mem + ART_RLE_L, menu_art[0].len) &&
+           menu_row_index(1, menu_art_mem + ART_RLE_F, menu_art[1].len);
+  if (!ok) { /* the built-in rows (their span too) */
+    if (menu_art_ok) {
+      menu_x0 = 260;
+      menu_x1 = 700;
+    }
+    menu_row_index(0, menu_l_rle, sizeof(menu_l_rle));
+    menu_row_index(1, menu_f_rle, sizeof(menu_f_rle));
+  }
+  return 1;
+}
+
+/* One screen: video memory, or else main memory in one physical piece
+ * (what udcd_uvc's capture buffer uses; the display reads either). */
+#define MENU_FB_MAIN_TYPE 0x10208006 /* kernel, physically contiguous, read-write */
+static SceUID menu_fb_alloc(const char *name, SceSize size, int kind) {
+  SceUID u = ksceKernelAllocMemBlock(name, SCE_KERNEL_MEMBLOCK_TYPE_KERNEL_CDRAM_RW, (size + 0x3FFFF) & ~0x3FFFF,
+                                     NULL); /* video memory: in 256 KiB steps */
+  if (u >= 0) {
+    mi_fb_kind |= 1 | kind;
+    return u;
+  }
+  mi_err_fb = u;
+  SceKernelAllocMemBlockKernelOpt opt;
+  memset(&opt, 0, sizeof(opt));
+  opt.size = sizeof(opt);
+  opt.attr = SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_PHYCONT | SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_ALIGNMENT;
+  opt.alignment = size >= 0x40000 ? 0x40000 : 0x1000;
+  u = ksceKernelAllocMemBlock(name, MENU_FB_MAIN_TYPE, size, &opt);
+  if (u >= 0)
+    mi_fb_kind |= 2 | kind;
+  else
+    mi_err_fb = u;
+  return u;
+}
+
+/* The screen, at a PS press. 0: none. */
+static int menu_screens_get(void) {
+  if (menu_fb)
+    return 1;
+  mi_fb_kind = 0;
+  mi_err_fb = 0;
+  mi_frame_err = 0;
+  /* full size with the off-screen area, without it, then half size the same */
+  static const struct { SceSize area, stage; int half; } tier[4] = {
+      {MENU_FB_AREA, MENU_STAGE_FULL, 0}, {MENU_FB_AREA, 0, 0},
+      {MENU_HALF_AREA, MENU_STAGE_HALF, 1}, {MENU_HALF_AREA, 0, 1}};
+  SceUID u1 = -1;
+  int i;
+  for (i = 0; i < 4 && u1 < 0; i++)
+    u1 = menu_fb_alloc(tier[i].half ? "rtl_ps_menu_half" : "rtl_ps_menu", tier[i].area + MENU_MEM_SIZE + tier[i].stage,
+                       (tier[i].half ? 4 : 0) | (tier[i].stage ? 0 : 8));
+  if (u1 < 0)
+    return 0;
+  i--;
+  int half = tier[i].half;
+  void *b1 = NULL;
+  uintptr_t p1 = 0;
+  if (ksceKernelGetMemBlockBase(u1, &b1) < 0 || ksceKernelVAtoPA(b1, &p1) < 0) {
+    ksceKernelFreeMemBlock(u1);
+    return 0;
+  }
+  menu_fb_uid = u1;
+  menu_fb2_uid = -1;
+  menu_half = half;
+  menu_fb_area = tier[i].area;
+  menu_stage = tier[i].stage ? (uint32_t *)((char *)b1 + tier[i].area + MENU_MEM_SIZE) : NULL;
+  menu_fb_pa = menu_fb2_pa = p1;
+  menu_black_ok = 0;
+  menu_front = b1;
+  menu_fb2 = b1;
+  menu_fb = b1;
+  menu_screens_t = now_us();
+  return 1;
+}
+
+/* Gives the screen back once nothing can show it: the menu is closed and
+ * SceShell's layer has had something else since our last frame (its own
+ * frame, or none in a hide), 200 ms ago. */
+#define MENU_SCREENS_FREE_US (200 * 1000)
+static void menu_screens_tidy(void) {
+  if (menu_linger && !on)
+    menu_linger = 0; /* the game is back: also here, as the display hook
+                      * only clears it on a LiveArea frame, and LiveArea
+                      * doesn't draw while the game is in front (1.11-dev19
+                      * kept the screen through play after a Resume, and AC
+                      * III crashed) */
+  if (!menu_fb || menu_on || menu_pressing || menu_linger || menu_cover_until)
+    return;
+  SceUInt64 t = now_us(), since = menu_layer_t;
+  if (menu_layer_ours) {
+    if (t - since < MENU_SCREENS_FREE_US + 100 * 1000)
+      return;
+    TAI_CONTINUE(int, ref, menu_head, SHELL_LAYER, NULL, 1); /* LiveArea isn't drawing: empty its layer */
+    shell_shown = 0;
+    menu_layer_ours = 0;
+    menu_layer_t = now_us();
+    return; /* given back at a later poll */
+  }
+  if (since >= menu_screens_t && t - since < MENU_SCREENS_FREE_US)
+    return; /* moved off ours just now: a few vblanks more */
+  SceUID u1 = menu_fb_uid;
+  menu_mem = NULL; /* it was in this block */
+  menu_fb_area = 0;
+  menu_stage = NULL;
+  menu_fb = menu_fb2 = NULL;
+  menu_front = NULL;
+  menu_fb_pa = menu_fb2_pa = 0;
+  menu_black_ok = 0;
+  menu_fb_uid = menu_fb2_uid = -1;
+  ksceKernelFreeMemBlock(u1);
+}
+
+/* Gives it back once the menu is done with it: only the PS thread draws. */
+static void menu_work_put(void) {
+  menu_mem = NULL; /* part of the screen's block, given back with it */
 }
 
 /* The game's last frame, shrunk, blurred and darkened into the grid
@@ -293,7 +621,7 @@ static int menu_capture(void) {
   int pitch = app_pitch, fmt = app_fmt, w = app_w, h = app_h;
   if (!menu_copy_proc)
     return RTL_MENU_BG_NO_FUNC;
-  if (!base || !pid)
+  if (!base || !pid || !menu_mem)
     return RTL_MENU_BG_NO_FRAME;
   if (fmt != SCE_DISPLAY_PIXELFORMAT_A8B8G8R8 && fmt != (int)SCE_DISPLAY_PIXELFORMAT_A2B10G10R10)
     return RTL_MENU_BG_FORMAT;
@@ -320,9 +648,39 @@ static void menu_paint2(void *fb, void *fb2, int y0, int y1, int xa, int xb) {
     y1 = ML_H;
   if (y0 >= y1)
     return;
-  ml_compose(fb, fb2, y0, y1, xa, xb, menu_bg == RTL_MENU_BG_OK ? menu_mem + MO_GRID : NULL, menu_mem + MO_L,
-             menu_mem + MO_F, menu_icon_ok ? (const uint32_t *)(menu_mem + MO_ICON) : NULL, menu_focus,
+  if (!menu_mem)
+    return;
+  const uint8_t *grid = menu_bg == RTL_MENU_BG_OK ? menu_mem + MO_GRID : NULL;
+  const uint32_t *icon = menu_icon_ok ? (const uint32_t *)(menu_art_mem + ART_ICON) : NULL;
+  if (menu_half) { /* two full-size rows at a time into the strip, 2 x 2 averaged */
+    uint32_t *strip = (uint32_t *)(menu_mem + MO_STRIP), *h = fb;
+    y0 &= ~1;
+    y1 = (y1 + 1) & ~1;
+    xa = xa < 0 ? 0 : xa & ~1;
+    xb = xb > ML_W ? ML_W : (xb + 1) & ~1;
+    menu_strip = 1;
+    for (int y = y0; y < y1; y += 2) {
+      ml_compose(strip, NULL, y, y + 2, xa, xb, grid, menu_mem + MO_L, menu_mem + MO_F, icon, menu_focus,
+                 menu_mem + MO_SCRATCH);
+      uint32_t *o = menu_to.p ? menu_to.p + ((y >> 1) - menu_to.oy) * menu_to.stride - menu_to.ox
+                              : h + (y >> 1) * MENU_HP;
+      for (int x = xa; x < xb; x += 2) {
+        uint32_t a = strip[x], b = strip[x + 1], c = strip[ML_W + x], d = strip[ML_W + x + 1];
+        uint32_t lo = ((a & 0x00FF00FF) + (b & 0x00FF00FF) + (c & 0x00FF00FF) + (d & 0x00FF00FF) + 0x00020002) >> 2;
+        uint32_t hi = (((a >> 8) & 0x00FF00FF) + ((b >> 8) & 0x00FF00FF) + ((c >> 8) & 0x00FF00FF) +
+                       ((d >> 8) & 0x00FF00FF) + 0x00020002) >> 2;
+        o[x >> 1] = (lo & 0x00FF00FF) | ((hi & 0x00FF00FF) << 8);
+      }
+    }
+    menu_strip = 0;
+    if (!menu_to.p)
+      menu_flush(h + (y0 >> 1) * MENU_HP, (unsigned)(((y1 - y0) >> 1) * MENU_HP * 4));
+    return; /* one screen: no second */
+  }
+  ml_compose(fb, fb2, y0, y1, xa, xb, grid, menu_mem + MO_L, menu_mem + MO_F, icon, menu_focus,
              menu_mem + MO_SCRATCH);
+  if (menu_to.p)
+    return; /* copied onto the screen and flushed by the caller */
   menu_flush((uint32_t *)fb + y0 * ML_W, (unsigned)((y1 - y0) * ML_W * 4));
   if (fb2)
     menu_flush((uint32_t *)fb2 + y0 * ML_W, (unsigned)((y1 - y0) * ML_W * 4));
@@ -337,7 +695,7 @@ static void *menu_back(void) { return menu_front == menu_fb ? menu_fb2 : menu_fb
 static void menu_paint_all(void) {
   SceUInt64 t0 = now_us();
   menu_front = menu_fb;
-  menu_paint2(menu_fb, menu_fb2, 0, ML_H, 0, ML_W); /* both screens at once: no reading back */
+  menu_paint2(menu_fb, menu_fb2 != menu_fb ? menu_fb2 : NULL, 0, ML_H, 0, ML_W);
   menu_sync_y0 = -1;
   mi_compose_us = (unsigned)(now_us() - t0);
 }
@@ -345,8 +703,10 @@ static void menu_paint_all(void) {
 /* The hidden screen catches up with the rows the last move changed (one
  * poll later: by then the display has taken the other). */
 static void menu_sync(void) {
-  if (menu_sync_y0 < 0)
+  if (menu_sync_y0 < 0 || menu_fb2 == menu_fb) { /* one screen: nothing behind */
+    menu_sync_y0 = -1;
     return;
+  }
   menu_paint(menu_back(), menu_sync_y0, menu_sync_y1);
   menu_sync_y0 = -1;
 }
@@ -358,6 +718,32 @@ static void menu_set_focus(int f) {
   menu_sync();
   int a = ml_row_top(menu_focus) - 4, b = ml_row_top(f) - 4, h = ML_ROW_H + 8;
   menu_focus = f;
+  int xa = (menu_x0 - 4) & ~1, xb = (menu_x1 + 5) & ~1;
+  if (xa < 0)
+    xa = 0;
+  if (xb > ML_W)
+    xb = ML_W;
+  if (menu_stage && menu_fb2 == menu_fb && xb - xa <= MENU_STAGE_W) {
+    /* both rows off the screen, then copied on at once: the change is instant */
+    int sc = menu_half ? 2 : 1, ow = (xb - xa) / sc, oh = h / sc, pitch = menu_fb_pitch();
+    uint32_t *st[2] = {menu_stage, menu_stage + ow * oh}, *scr = menu_fb;
+    int ys[2] = {a, b};
+    for (int k = 0; k < 2; k++) {
+      menu_to.p = st[k];
+      menu_to.stride = ow;
+      menu_to.ox = xa / sc;
+      menu_to.oy = ys[k] / sc;
+      menu_paint2(menu_fb, NULL, ys[k], ys[k] + h, xa, xb); /* k 0: the old row, plain; 1: the new one */
+    }
+    menu_to.p = NULL;
+    for (int k = 0; k < 2; k++)
+      for (int r = 0; r < oh; r++)
+        memcpy(scr + (ys[k] / sc + r) * pitch + xa / sc, st[k] + r * ow, (SceSize)ow * 4);
+    for (int k = 0; k < 2; k++)
+      menu_flush(scr + (ys[k] / sc) * pitch, (unsigned)(oh * pitch * 4));
+    mi_move_us = (unsigned)(now_us() - t0);
+    return;
+  }
   void *back = menu_back();
   menu_paint(back, a, a + h); /* the old row, plain */
   menu_paint(back, b, b + h); /* the new one, highlighted */
@@ -367,11 +753,30 @@ static void menu_set_focus(int f) {
   mi_move_us = (unsigned)(now_us() - t0);
 }
 
+/* menu_fb2 all black: the picture USB capture gets while SceShell's layer
+ * is hidden (main.c, g_hook). */
+static void menu_black_fill(void) {
+  if (!menu_fb2)
+    return;
+  uint32_t *px = menu_fb2;
+  int n = menu_fb_pitch() * menu_fb_h(); /* half size: about a quarter */
+  for (int i = 0; i < n; i++)
+    px[i] = 0xFF000000;
+  menu_flush(menu_fb2, (unsigned)n * 4);
+  menu_black_ok = 1;
+}
+
 static void menu_choose(int c) {
   SceUID g = menu_pid;
   menu_hold_until = now_us() + MENU_HOLD_MAX_US;
-  if (c == RTL_MENU_QUIT)
+  if (c == RTL_MENU_QUIT) {
+    /* Black ready before the hide: during it the game is closing and
+     * SceShell's layer is hidden, so neither layer has a picture and USB
+     * capture would read address 0 (1.11-dev9, udcd_uvc: the Vita
+     * restarted on Quit). The menu showing goes black too. */
+    menu_black_fill();
     start(RTL_HIDE_MAX_MS, g); /* black from now until the launcher is back */
+  }
   else if (c == RTL_MENU_RESUME) {
     start(MENU_RESUME_COVER_MS, 0); /* until the game draws again */
     tail_mute = 1;                  /* and LiveArea's resume sound after that */
@@ -456,6 +861,8 @@ static void menu_poll(void) {
     prev = 0;
     ps_down = 0;
     menu_pressing = 0;
+    menu_work_put();
+    menu_screens_tidy();
     return;
   }
   SceCtrlData pad;
@@ -469,6 +876,10 @@ static void menu_poll(void) {
     menu_hold_until = 0; /* every key is up: LiveArea may read them again */
 
   if (!menu_on) {
+    if (!ps_down) { /* not open, no press under way */
+      menu_work_put();
+      menu_screens_tidy();
+    }
     /* LiveArea starts its sound at the press: mute from the press. A long
      * press is the quick menu: unmute before it appears. The game's frame
      * is read now, while it is surely still there (about 20-40 ms). */
@@ -483,6 +894,14 @@ static void menu_poll(void) {
       int front = (game_last && (t - app_last_t < MENU_GAME_FRONT_US || t - shell_drew_t >= MENU_SHELL_IDLE_US)) ||
                   (menu_pid && !game_drew);
       ps_down = menu_pid && !on && front ? t : 0;
+      /* the screen first: 2 MB in one piece, the harder to find (1.11-dev19
+       * took the working memory first, and in FAKE-08 the screen then no
+       * longer fitted in main memory) */
+      mi_err_work = 0; /* this press's reasons only */
+      if (ps_down && (!menu_screens_get() || !menu_work_get())) {
+        ps_down = 0; /* no memory now: LiveArea, as without the menu */
+        mi_nomem++;
+      }
       menu_pressing = ps_down != 0;
       if (ps_down) { /* the game's frame, while it is surely there; the rest at release */
         SceUInt64 t0 = now_us();
@@ -494,7 +913,7 @@ static void menu_poll(void) {
     if (ps_down && t - ps_down >= MENU_SHORT_PRESS_US)
       menu_pressing = 0;
     if (fall & SCE_CTRL_PSBUTTON) {
-      if (ps_down && t - ps_down < MENU_SHORT_PRESS_US && menu_pid && !on) {
+      if (ps_down && t - ps_down < MENU_SHORT_PRESS_US && menu_pid && !on && menu_mem && menu_fb) {
         menu_focus = 0;
         menu_cover_until = now_us() + MENU_DRAW_COVER_MS * 1000ull; /* black, not LiveArea, while drawn */
         menu_black_ok = 0;
@@ -536,6 +955,8 @@ static void menu_poll(void) {
      * screens, then the menu appeared. */
     menu_flipped = 1;
     menu_front = menu_back();
+    if (menu_fb && menu_fb2 == menu_fb) /* one screen: its lines out of the cache again */
+      menu_flush(menu_fb, (unsigned)(menu_fb_pitch() * menu_fb_h() * 4));
   }
   if (t - menu_since < MENU_IGNORE_US) {
     menu_touch(0);
@@ -584,40 +1005,16 @@ static void menu_poll(void) {
     menu_touch(1);
 }
 
-/* menu_fb2 cleared to black, the picture screen readers get while
- * SceShell's layer is hidden: from the PS thread, whenever the menu isn't
- * using the screens and no hide is on (ready before the next hide). */
-static void menu_black_prepare(void) {
-  if (menu_black_ok || on || menu_on || menu_pressing || menu_linger || menu_cover_until || !menu_fb2 ||
-      !menu_fb2_pa)
-    return;
-  uint32_t *px = menu_fb2;
-  for (int i = 0; i < ML_W * ML_H; i++)
-    px[i] = 0xFF000000;
-  menu_flush(menu_fb2, ML_W * ML_H * 4);
-  menu_black_ok = 1;
-}
-
 static void menu_install(void) {
-  menu_fb_uid = ksceKernelAllocMemBlock("rtl_ps_menu", SCE_KERNEL_MEMBLOCK_TYPE_KERNEL_CDRAM_RW, MENU_FB_SIZE, NULL);
-  if (menu_fb_uid < 0 || ksceKernelGetMemBlockBase(menu_fb_uid, &menu_fb) < 0)
-    return; /* no screen: the menu stays off */
-  menu_fb2_uid = ksceKernelAllocMemBlock("rtl_ps_menu2", SCE_KERNEL_MEMBLOCK_TYPE_KERNEL_CDRAM_RW, MENU_FB_SIZE, NULL);
-  if (menu_fb2_uid < 0 || ksceKernelGetMemBlockBase(menu_fb2_uid, &menu_fb2) < 0)
-    return;
-  menu_front = menu_fb;
-  if (ksceKernelVAtoPA(menu_fb, &menu_fb_pa) < 0 || ksceKernelVAtoPA(menu_fb2, &menu_fb2_pa) < 0)
-    menu_fb_pa = menu_fb2_pa = 0;
-  menu_mem_uid = ksceKernelAllocMemBlock("rtl_ps_menu_layers", SCE_KERNEL_MEMBLOCK_TYPE_KERNEL_ROOT_RW,
-                                         MENU_MEM_SIZE, NULL);
+  menu_art_uid = ksceKernelAllocMemBlock("rtl_ps_menu_art", SCE_KERNEL_MEMBLOCK_TYPE_KERNEL_ROOT_RW, ART_MEM_SIZE,
+                                         NULL);
   void *mb = NULL;
-  if (menu_mem_uid < 0 || ksceKernelGetMemBlockBase(menu_mem_uid, &mb) < 0)
+  if (menu_art_uid < 0 || ksceKernelGetMemBlockBase(menu_art_uid, &mb) < 0)
     return;
-  menu_mem = mb;
-  if (!menu_builtin()) {
-    menu_err = -3;
-    return;
-  }
+  menu_art_mem = mb;
+  menu_art[0].cap = ART_L_MAX;
+  menu_art[1].cap = ART_F_MAX;
+  menu_builtin();
   uintptr_t f = 0;
   if (module_get_export_func(KERNEL_PID, "SceSysmem", 0x6F25E18A, 0x605275F8, &f) >= 0 && f)
     menu_copy_proc = (int (*)(SceUID, void *, const void *, SceSize))f;
@@ -643,8 +1040,11 @@ static void menu_release(void) {
   for (int i = 0; i < MASK_N; i++)
     if (mask_hook[i] >= 0)
       taiHookReleaseForKernel(mask_hook[i], *mask_refs[i]);
-  if (menu_mem_uid >= 0)
-    ksceKernelFreeMemBlock(menu_mem_uid);
+  menu_work_put();
+  if (menu_art_uid >= 0)
+    ksceKernelFreeMemBlock(menu_art_uid);
+  menu_fb = menu_fb2 = NULL;
+  menu_front = NULL;
   if (menu_fb2_uid >= 0)
     ksceKernelFreeMemBlock(menu_fb2_uid);
   if (menu_fb_uid >= 0)
@@ -657,7 +1057,10 @@ int rtlMenuArm(int pid) {
   int r = -1;
   SceUID me = ksceKernelGetProcessId();
   if (shell_pid && me == shell_pid) {
-    if (pid > 0) {
+    if (pid == RTL_MENU_OFF) { /* turned off (1.11-dev18 gave its screens back then; now none are held) */
+      menu_pid = menu_guid = 0;
+      menu_on = 0;
+    } else if (pid > 0) {
       SceUID g = kscePUIDtoGUID(me, pid);
       menu_guid = g > 0 ? g : 0;
       if (pid != menu_pid)
@@ -682,35 +1085,34 @@ int rtlMenuLayer(int which, int y, int rows, const void *px) {
   uint32_t state;
   ENTER_SYSCALL(state);
   int r = -1;
-  if (shell_pid && ksceKernelGetProcessId() == shell_pid && menu_mem) {
+  if (shell_pid && ksceKernelGetProcessId() == shell_pid && menu_art_mem) {
     unsigned char *dst = NULL;
     SceSize len = 0;
     r = 0;
-    if (menu_on) {
-      r = -5;
+    if (menu_on || menu_mem) {
+      r = -5; /* the menu is using them */
     } else if (which == RTL_MENU_LAYER_L || which == RTL_MENU_LAYER_F) {
       int b0 = which == RTL_MENU_LAYER_L ? ML_L_Y0 : ML_F_Y0, bh = which == RTL_MENU_LAYER_L ? ML_L_H : ML_F_H;
       if (!px || rows <= 0 || y < b0 || y + rows > b0 + bh)
         r = -2;
-      else {
-        dst = menu_mem + (which == RTL_MENU_LAYER_L ? MO_L : MO_F) + (y - b0) * ML_W * 2;
-        len = (SceSize)rows * ML_W * 2;
-      }
+      else
+        r = menu_art_band(which == RTL_MENU_LAYER_F, y, rows, px);
     } else if (which == RTL_MENU_LAYER_ICON) {
       if (!px)
         r = -2;
       else {
-        dst = menu_mem + MO_ICON;
+        dst = menu_art_mem + ART_ICON;
         len = ML_ICON_BYTES;
       }
     } else if (which == RTL_MENU_LAYER_BUILTIN) {
-      r = menu_builtin() ? 0 : -3;
+      menu_builtin();
     } else if (which == RTL_MENU_LAYER_SPAN) {
-      if (y < 0 || rows > ML_W || y >= rows)
+      if (y < 0 || rows > ML_W || y >= rows || !menu_art[0].done || !menu_art[1].done)
         r = -2;
       else {
         menu_x0 = y;
         menu_x1 = rows;
+        menu_art_ok = 1;
       }
     } else {
       r = -2;
@@ -757,6 +1159,13 @@ int rtlMenuInfo(int k) {
     case 7: r = (int)mi_compose_us; break;
     case 8: r = (int)mi_move_us; break;
     case 9: r = mi_ly_min | mi_ly_max << 8 | mi_ly_src << 16; break;
+    case 10: r = (int)mi_nomem; break;
+    case 11: r = (int)(menu_art[0].len | menu_art[1].len << 16); break;
+    case 12: r = mi_err_work; break;
+    case 13: r = mi_err_fb; break;
+    case 14: r = mi_fb_kind; break;
+    case 15: r = menu_fb != NULL; break;
+    case 16: r = mi_frame_err; break;
     default: break;
     }
   }

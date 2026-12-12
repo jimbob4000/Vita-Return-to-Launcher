@@ -86,7 +86,6 @@ static volatile int tail_mute;
  * would get LiveArea's: 0 LiveArea's own, 1 nothing (hidden), 2 our menu. */
 static volatile int shell_shown;
 static void uvc_hook_try(void);
-static void menu_black_prepare(void);
 
 static void start(unsigned ms, SceUID closed) {
   if (ms > RTL_HIDE_MAX_MS)
@@ -236,7 +235,6 @@ static int ps_watch(SceSize args, void *argp) {
       }
     }
     menu_poll();
-    menu_black_prepare(); /* here, not in hooks or process-exit handlers */
     if (++uvc_tick >= 250) { /* every 5 s: udcd_uvc may load later */
       uvc_tick = 0;
       uvc_hook_try();
@@ -454,6 +452,7 @@ void _start() __attribute__((weak, alias("module_start")));
  * own calls are hooked (an import hook): 1.10 hooked the function itself,
  * which SceDisplay also uses, and the PS menu stopped reaching the screen. */
 static tai_hook_ref_t gref;
+#define RTL_UVC_NO_FRAME ((int)0x80029001) /* what SceDisplay answers for an empty layer (measured) */
 static SceUID ghook = -1;
 static int g_hook(SceUID pid, int head, int index, SceDisplayFrameBufInfo *info) {
   int r = TAI_CONTINUE(int, gref, pid, head, index, info);
@@ -466,18 +465,26 @@ static int g_hook(SceUID pid, int head, int index, SceDisplayFrameBufInfo *info)
   uintptr_t pa = 0;
   if (s == 2) {
     b = menu_front;
+    if (!b)
+      return RTL_UVC_NO_FRAME; /* given back (menu.c, menu_screens_tidy) */
     pa = b == menu_fb ? menu_fb_pa : menu_fb2_pa;
-  } else if (s == 1 && menu_black_ok) {
-    b = menu_fb2;
-    pa = menu_fb2_pa;
+  } else if (s == 1 || on || !info->paddr) {
+    /* Hidden (or a hide on and LiveArea's old frame still there: 1.11-dev15
+     * captured LiveArea while the screen was black), or no picture at all:
+     * no frame, and udcd_uvc skips it (the capture keeps its last picture). Never address 0, which udcd_uvc
+     * converts anyway and the Vita restarts (1.11-dev11, measured: a hide
+     * leaves SceShell's layer empty until LiveArea draws again). Not our
+     * black screen either: 1.11-dev12 gave it that, and AC III, starting
+     * meanwhile, hung or restarted the Vita. */
+    return RTL_UVC_NO_FRAME;
   }
   if (!b || !pa)
     return r;
   info->paddr = pa;
   info->framebuf.base = b;
-  info->framebuf.pitch = ML_W;
-  info->framebuf.width = ML_W;
-  info->framebuf.height = ML_H;
+  info->framebuf.pitch = (unsigned)menu_fb_pitch(); /* half size: udcd_uvc scales it like any frame */
+  info->framebuf.width = (unsigned)menu_fb_w();
+  info->framebuf.height = (unsigned)menu_fb_h();
   info->framebuf.pixelformat = SCE_DISPLAY_PIXELFORMAT_A8B8G8R8;
   return r;
 }

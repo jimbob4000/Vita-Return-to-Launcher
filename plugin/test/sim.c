@@ -223,9 +223,10 @@ int rtlHideState(void) {
   int e = hide_end; hide_end = 0; return e;
 }
 static void hide_ends(int why) { hide_on = 0; hide_end = why; }
-static int menu_armed, menu_arms, menu_next, menu_shows; /* 1.5: the PS menu */
+static int menu_armed, menu_arms, menu_offs, menu_next, menu_shows; /* 1.5: the PS menu */
 int rtlMenuArm(int pid) {
   if (!hide_installed || hide_kver < 0x0105) { hide_bad_calls++; return -1; }
+  if (pid == RTL_MENU_OFF) { menu_offs++; menu_armed = 0; return 0; } /* 1.11: off, screens given back */
   menu_armed = pid; menu_arms++; return 0;
 }
 static int menu_patches;
@@ -272,7 +273,7 @@ static void reset_with(const char *conf) {
   hide_on = hide_end = hide_shows = hide_stops = 0; hide_last_ms = 0;
   hide_watch_pid = 0; hide_watch_ms = 0; hide_kernel_starts = 0; hide_kernel_last = 0;
   hide_fired = 0; hide_created = 0; launch_req_fake = 0; nrequesters = 0;
-  menu_armed = menu_arms = menu_next = menu_shows = 0; destroy_calls = 0; destroyed_pid = 0; menu_patches = 0;
+  menu_armed = menu_arms = menu_offs = menu_next = menu_shows = 0; destroy_calls = 0; destroyed_pid = 0; menu_patches = 0;
   memset(&hide, 0, sizeof(hide));
   hide_init();
 }
@@ -445,6 +446,15 @@ int main(int argc, char **argv) {
   front("RFCLAUDE1", 10); run(2000); die(10); run(1000); TAP = 1; run(1000); TAP = 1; run(1000);
   front("PCSE00053", 20); run(10000); front(NULL, 0); run(3000); die(20); run(3000);
   expect("launcher quit, taps on LiveArea, game started -> nothing", 0, NULL);
+
+  reset_default();                          /* 1.1.0-dev19: volume up while the game loads */
+  front("RFCLAUDE1", 10); run(2000); die(10); run(600); BTN = 0x00100000; run(300); BTN = 0; run(600);
+  front("PCSE00053", 20); run(10000); front(NULL, 0); run(3000); die(20); run(3000);
+  expect("volume key while the game loads -> still a launch, opens", 1, "RFCLAUDE1");
+  reset_default();                          /* ... and the same with Cross: stays (the check works) */
+  front("RFCLAUDE1", 10); run(2000); die(10); run(600); BTN = SCE_CTRL_CROSS; run(300); BTN = 0; run(600);
+  front("PCSE00053", 20); run(10000); front(NULL, 0); run(3000); die(20); run(3000);
+  expect("Cross while the game loads -> not a launch", 0, NULL);
 
   reset_default();                          /* Cross held from inside the launcher */
   BTN = SCE_CTRL_CROSS; front("RFCLAUDE1", 10); run(2000); die(10); run(600); BTN = 0; run(2000);
@@ -884,6 +894,7 @@ int main(int argc, char **argv) {
 
   reset_with("launchers=RFCLAUDE1\nps_menu=0\n"); launch_from("RFCLAUDE1", "PCSE00053", 20, 3000); run(5000);
   expect_int("PS menu: ps_menu=0 -> never armed", menu_arms, 0);
+  expect_int("PS menu: ps_menu=0 -> told off once", menu_offs, 1);
   expect_int("PS menu: kernel 1.5 -> no art calls", menu_patches, 0);
   hide_kver = 0x0106;
   reset(); launch_from("RFCLAUDE1", "PCSE00053", 20, 3000); run(5000);

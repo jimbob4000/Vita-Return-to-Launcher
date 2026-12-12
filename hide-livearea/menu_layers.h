@@ -15,6 +15,22 @@
 #define MENU_LAYERS_H
 #include <stdint.h>
 
+/* Row y of L or F (unpacked). The kernel plugin defines these before
+ * including this file, to unpack one row at a time from the compressed
+ * art (1.11: unpacked whole, L and F needed 1.2 MB at a PS press, more
+ * than FAKE-08 leaves free). */
+#ifndef ML_L_ROW
+#define ML_L_ROW(L, y) ((L) + ((y) - ML_L_Y0) * ML_W * 2)
+#endif
+#ifndef ML_F_ROW
+#define ML_F_ROW(F, y) ((F) + ((y) - ML_F_Y0) * ML_W * 2)
+#endif
+/* Where ml_compose writes row y (the kernel plugin's half-size screen:
+ * two rows at a time into a strip, then shrunk). */
+#ifndef ML_DST_ROW
+#define ML_DST_ROW(fb, y) ((fb) + (y) * ML_W)
+#endif
+
 #define ML_W 960
 #define ML_H 544
 /* layout (the plugin draws to the same numbers: hide_livearea.h) */
@@ -137,7 +153,15 @@ static inline uint32_t ml_over_argb(uint32_t px, uint32_t s) {
 
 /* the background row cache (below): cleared for each new picture */
 static int ml_bg_y = -1;
-static inline void ml_bg_reset(void) { ml_bg_y = -1; }
+static void *ml_xinit; /* the scratch ml_compose's tables were made in */
+/* Before drawing from a new frame, or in new working memory: 1.11-dev15
+ * to dev21 got working memory at each press, often at the same address,
+ * so the tables were thought made and read from fresh memory (the
+ * background smeared into horizontal streaks). */
+static inline void ml_bg_reset(void) {
+  ml_bg_y = -1;
+  ml_xinit = 0;
+}
 
 /* ml_compose's working memory, given by the caller (the kernel plugin keeps
  * its fixed memory small: 1.8-dev2 had these as 7.4 KB of statics). */
@@ -153,8 +177,7 @@ static inline void ml_compose(uint32_t *fb, uint32_t *fb2, int y0, int y1, int x
   uint32_t *row = (uint32_t *)scratch, *bg = row + ML_W;
   uint16_t *xf = (uint16_t *)(bg + ML_W), *vr = xf + ML_W;
   uint8_t *xg = (uint8_t *)(vr + ML_GW * 3);
-  static void *xinit; /* the scratch the tables were made in */
-  if (xinit != scratch) {
+  if (ml_xinit != scratch) {
     for (int x = 0; x < ML_W; x++) {
       int u = (x * 2 + 1) * 16 - 128; /* in 1/256 of a cell, from cell centres */
       int gx = u >> 8, fx = u & 255;
@@ -163,7 +186,7 @@ static inline void ml_compose(uint32_t *fb, uint32_t *fb2, int y0, int y1, int x
       xg[x] = (uint8_t)gx;
       xf[x] = (uint16_t)fx;
     }
-    xinit = scratch;
+    ml_xinit = scratch;
   }
   for (int y = y0; y < y1; y++) {
     if (grid) {
@@ -171,7 +194,7 @@ static inline void ml_compose(uint32_t *fb, uint32_t *fb2, int y0, int y1, int x
        * difference), kept for the next row */
       static const uint8_t *bg_grid;
       int ye = y & ~1;
-      if (ye != ml_bg_y || grid != bg_grid || xinit != scratch) {
+      if (ye != ml_bg_y || grid != bg_grid) {
         int v = (ye * 2 + 2) * 16 - 128; /* the 2-row block's centre */
         int gy = v >> 8, fy = v & 255;
         if (v < 0) { gy = 0; fy = 0; }
@@ -205,14 +228,14 @@ static inline void ml_compose(uint32_t *fb, uint32_t *fb2, int y0, int y1, int x
     const uint8_t *la = 0;
     if (focus >= 0 && F && y >= ml_row_top(focus) - 4 && y < ml_row_top(focus) + ML_ROW_H + 4 && y >= ML_F_Y0 &&
         y < ML_F_Y0 + ML_F_H)
-      la = F + (y - ML_F_Y0) * ML_W * 2;
+      la = ML_F_ROW(F, y);
     else if (L && y >= ML_L_Y0 && y < ML_L_Y0 + ML_L_H)
-      la = L + (y - ML_L_Y0) * ML_W * 2;
+      la = ML_L_ROW(L, y);
     if (la)
       for (int x = xa; x < xb; x++)
         if (la[x * 2])
           row[x] = ml_over_la(row[x], la + x * 2);
-    uint32_t *d = fb + y * ML_W, *d2 = fb2 ? fb2 + y * ML_W : 0;
+    uint32_t *d = ML_DST_ROW(fb, y), *d2 = fb2 ? ML_DST_ROW(fb2, y) : 0;
     for (int x = xa; x < xb; x++)
       d[x] = row[x];
     if (d2)

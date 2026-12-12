@@ -445,6 +445,7 @@ static struct {
   int touch_err_logged;
 } in;
 
+#define IN_USER_BUTTONS 0x0001FFFFu /* SCE_CTRL_SELECT .. SCE_CTRL_PSBUTTON */
 static void input_read(Input *o) {
   sceClibMemset(o, 0, sizeof(*o));
   int n = sceCtrlPeekBufferPositive(0, in_cbuf, IN_BUFS);
@@ -455,8 +456,9 @@ static void input_read(Input *o) {
       if (in.primed && d->timeStamp <= in.ts_c)
         continue;
       o->held |= d->buttons;
-      if (in.primed)
-        o->pressed |= d->buttons & ~in.prev_btn;
+      if (in.primed) /* the buttons and PS only: not the volume keys, headphones and the like
+                      * (1.1.0-dev19: volume up during a launch counted as staying on LiveArea) */
+        o->pressed |= d->buttons & ~in.prev_btn & IN_USER_BUTTONS;
       in.prev_btn = d->buttons;
       in.ts_c = d->timeStamp;
     }
@@ -734,6 +736,7 @@ static struct {
   SceUID m_pid;       /* 1.5+: the game the PS menu is armed for, 0 = none */
   int m_showing;
   char m_art[10];     /* 1.6+: the title whose icon and name the menu has */
+  int m_off;          /* 1.11: told the kernel the menu is off (its screens go back) */
 } hide;
 
 #define HIDE_UNTIL_OPEN_MS 2000 /* after the wait, until the open request */
@@ -841,6 +844,16 @@ static void menu_step(void) {
   if (hide.ver < RTL_MENU_VER)
     return;
   SceUID want = st.state == ARMED && cfg.ps_menu ? st.trk_pid : 0;
+  /* 1.11: menu off in the config: told once (1.11-dev18 kernels gave back
+   * screens held from boot; later ones hold none outside the menu) */
+  if (!cfg.ps_menu && !hide.m_off) {
+    rtlMenuArm(RTL_MENU_OFF);
+    hide.m_off = 1;
+    hide.m_pid = 0;
+    log_line("PS menu: off");
+  } else if (cfg.ps_menu) {
+    hide.m_off = 0;
+  }
   if (want && hide.ver >= RTL_MENU_LAYER_VER && sceClibStrncmp(hide.m_art, st.trk.id, 9) != 0) {
     menu_art(st.trk.id); /* its icon, name and labels, once per title */
     sceClibMemcpy(hide.m_art, st.trk.id, sizeof(hide.m_art));
@@ -854,6 +867,35 @@ static void menu_step(void) {
   int c = rtlMenuPoll();
   if (c < 0)
     return;
+  /* 1.11: a press the kernel gave to LiveArea for want of memory (it takes
+   * the menu's memory only at a press); older kernels answer -1 */
+  static int nomem_seen = -1;
+  int nomem = hide.ver >= RTL_MENU_INFO_VER ? rtlMenuInfo(10) : -1;
+  if (nomem >= 0 && nomem_seen >= 0 && nomem != nomem_seen)
+  {
+    int ew = rtlMenuInfo(12), es = rtlMenuInfo(13), k = rtlMenuInfo(14);
+    if (ew < 0 && k > 0) /* the screen was had, the working memory not */
+      log_line("PS menu: no memory at the press, LiveArea instead (working memory refused 0x%08X)", (unsigned)ew);
+    else
+      log_line("PS menu: no memory at the press, LiveArea instead (no screen, full or half size: 0x%08X)",
+               (unsigned)es);
+  }
+  nomem_seen = nomem;
+  /* 1.11: the menu's screen, held from a press until it has closed */
+  static int held_seen;
+  static SceUInt64 held_t;
+  int held = hide.ver >= RTL_MENU_INFO_VER ? rtlMenuInfo(15) : 0;
+  if (held == 1 && held_seen != 1)
+    held_t = sceKernelGetProcessTimeWide();
+  else if (held == 0 && held_seen == 1) {
+    int fe = rtlMenuInfo(16); /* the display refused the half-size screen */
+    log_line("PS menu: screen memory given back (held %u ms)%s", (unsigned)((sceKernelGetProcessTimeWide() - held_t) / 1000),
+             fe < 0 ? ", the display refused the half-size screen" : "");
+    if (fe < 0)
+      log_line("PS menu: half-size screen refused by the display: 0x%08X", (unsigned)fe);
+  }
+  if (held >= 0)
+    held_seen = held;
   int showing = (c & RTL_MENU_SHOWING) != 0;
   if (showing != hide.m_showing) {
     hide.m_showing = showing;
@@ -861,8 +903,10 @@ static void menu_step(void) {
       static const char *const bg[] = {"none", "the game's picture", "black (pixel format)", "black (frame size)",
                                         "black (could not read it)", "black (no frame)", "black (no reader)"};
       int b = (c >> 16) & 0xF;
-      log_line("PS menu: shown over %s, background: %s (format 0x%02X)", st.trk.id, b < 7 ? bg[b] : "?",
-               (unsigned)(c >> 20) & 0xFF);
+      int kind = hide.ver >= RTL_MENU_INFO_VER ? rtlMenuInfo(14) : 0;
+      log_line("PS menu: shown over %s, background: %s (format 0x%02X)%s%s%s", st.trk.id, b < 7 ? bg[b] : "?",
+               (unsigned)(c >> 20) & 0xFF, kind & 2 ? ", screen in main memory" : "",
+               kind & 4 ? ", half size" : "", kind & 8 ? ", moves drawn on screen" : "");
     }
   }
   switch (c & 0xFF) {
