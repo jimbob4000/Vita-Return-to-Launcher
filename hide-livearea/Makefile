@@ -11,7 +11,7 @@ CFLAGS = -Wl,-q -Wall -Wextra -O2 -nostartfiles -nostdlib
 # program's values (1.8-dev2 zeroed a timer with NEON and restarted the Vita
 # at every game launch).
 CFLAGS += -mgeneral-regs-only
-LIBS   = -ltaihenForKernel_stub -ltaihenModuleUtils_stub -lSceThreadmgrForDriver_stub -lSceSysclibForDriver_stub \
+LIBS   = -lSceIofilemgrForDriver_stub -ltaihenForKernel_stub -ltaihenModuleUtils_stub -lSceThreadmgrForDriver_stub -lSceSysclibForDriver_stub \
          -lSceCtrlForDriver_stub -lSceProcEventForDriver_stub -lSceSysmemForDriver_stub -lSceRegMgrForDriver_stub -lgcc
 STUBS  = $(BUILD)/stubs/libRtlHideLiveArea_stub_weak.a
 

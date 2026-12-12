@@ -1337,7 +1337,10 @@ static int worker(SceSize args, void *argp) {
     } else {
       step(t, &f, &inp);
     }
-    sceKernelDelayThread(POLL_US);
+    if (hide.ver >= RTL_MENU_WAIT_VER)
+      rtlMenuWait(POLL_US); /* woken at once when a PS menu choice waits */
+    else
+      sceKernelDelayThread(POLL_US);
   }
   return 0;
 }

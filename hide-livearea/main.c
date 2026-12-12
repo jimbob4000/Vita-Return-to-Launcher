@@ -42,7 +42,7 @@
 
 #include "hide_livearea.h"
 
-#define VERSION_BCD   0x010B
+#define VERSION_BCD   0x010D
 #define SHELL_LAYER   1
 #define APP_LAYER     0
 #define APP_SETTLE_US (500 * 1000)
@@ -193,13 +193,26 @@ static void mute_forget(SceUID pid) {
 
 static int m_open(int type, int len, int freq, int mode) {
   int r = TAI_CONTINUE(int, mref[0], type, len, freq, mode);
-  if (r >= 0 && (type == 0 /* MAIN */ || type == 1 /* BGM */) && len > 0 && len <= 0x10000)
+  if (r >= 0 && (type == 0 /* MAIN */ || type == 1 /* BGM */ || (type == 2 /* VOICE */ && ksceKernelGetProcessId() != shell_pid)) &&
+      len > 0 && len <= 0x10000)
     mute_note(ksceKernelGetProcessId(), r, len * (mode ? 2 : 1) * 2);
   return r;
 }
 
 static int m_output(int port, const void *buf) {
-  if ((on || menu_on || menu_pressing || mute_until) && buf) {
+  SceUID bm = bt_mute_pid;
+  if (bm && buf && ksceKernelGetProcessId() == bm) { /* PROBE: the game's sound while the bounce runs */
+    for (int i = 0; i < MUTE_PORTS; i++) {
+      int b = mports[i].bytes;
+      if (b && mports[i].pid == bm && mports[i].port == port) {
+        for (int o = 0; o < b; o += (int)sizeof(zeros))
+          if (ksceKernelCopyToUser((char *)buf + o, zeros, b - o < (int)sizeof(zeros) ? (SceSize)(b - o) : sizeof(zeros)) < 0)
+            break;
+        break;
+      }
+    }
+  }
+  if ((on || menu_on || menu_pressing || mute_until || bt_state) && buf) { /* PROBE: LiveArea's sounds through the whole bounce (dev45: its opening sound came at the press) */
     if (mute_until && !on && now_us() >= mute_until)
       mute_until = 0; /* the boot mute ran out */
     SceUID sp = shell_pid, me = ksceKernelGetProcessId();

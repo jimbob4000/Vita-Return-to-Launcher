@@ -241,6 +241,11 @@ int rtlMenuInfo(int k) {
   if (!hide_installed || hide_kver < 0x0108) { hide_bad_calls++; return -1; }
   return 0;
 }
+int rtlMenuWait(unsigned int us) {
+  if (!hide_installed || hide_kver < 0x010D) { hide_bad_calls++; return -1; }
+  sceKernelDelayThread(us);
+  return 0;
+}
 int rtlMenuPoll(void) {
   if (!hide_installed || hide_kver < 0x0105) { hide_bad_calls++; return -1; }
   int c = menu_next | (menu_shows ? RTL_MENU_SHOWING : 0);
