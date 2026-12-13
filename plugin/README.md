@@ -33,7 +33,7 @@ A kernel plugin under `*KERNEL` that, when asked, hides SceShell's (LiveArea's) 
 - **when you close the game:** at LiveArea's close request, after the page-corner peel, through the wait, until the launcher draws;
 - for 10 s at most each time.
 
-**PS** ends it at once (and cancels a return that hasn't opened the launcher yet). With `return_delay_ms` above 0, a touch or press during the wait also ends it and keeps you on LiveArea; at `0` the launcher is already opening, so touches go to it. The skip button keeps you on LiveArea with no black screen. Without the kernel plugin, or with `hide_livearea=0`, everything works the same with LiveArea showing.
+**PS** ends it at once (and cancels a return that hasn't opened the launcher yet). With `return_delay_ms` above 0, a touch or press during the wait also ends it and keeps you on LiveArea; at `0` the launcher is already opening, so touches go to it. USB video capture (udcd_uvc) keeps its last picture during the black screen: the kernel plugin answers udcd_uvc's frame request with no frame rather than sending black. The skip button keeps you on LiveArea with no black screen. Without the kernel plugin, or with `hide_livearea=0`, everything works the same with LiveArea showing.
 
 The plugin only calls the kernel plugin after checking it is loaded, and only calls functions its version has.
 
