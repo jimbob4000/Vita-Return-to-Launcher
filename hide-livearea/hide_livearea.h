@@ -108,6 +108,12 @@ int rtlMenuLayer(int which, int y, int rows, const void *px);
 #define RTL_MENU_LAYER_ICON    2
 #define RTL_MENU_LAYER_BUILTIN 3
 #define RTL_MENU_LAYER_SPAN    4
+/* 0x010F (1.2.0): the minimal style. RTL_MENU_LAYER_ITEMS, y = 1: the
+ * items side by side in one row (menu_layers.h, ml_style 1), px = int[3][2],
+ * each item's box x0, x1. Sent after L and F, before SPAN (SPAN: the lines'
+ * span). RTL_MENU_LAYER_BUILTIN goes back to style 0. Left/right move too. */
+#define RTL_MENU_STYLE_VER     0x010F
+#define RTL_MENU_LAYER_ITEMS   5
 #define RTL_MENU_BG_NONE      0 /* not shown yet */
 #define RTL_MENU_BG_OK        1 /* the game's picture */
 #define RTL_MENU_BG_FORMAT    2 /* black: a pixel format it can't read */

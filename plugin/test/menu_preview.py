@@ -37,6 +37,21 @@ for i, t in enumerate(labels):
     widest = max(widest, tw)
     open(os.path.join(out, "label%d.a" % i), "wb").write(im.tobytes())
 open(os.path.join(out, "widest.txt"), "w").write(str(widest))
+# 1.2.0 minimal style: RTL_PREVIEW_STYLE=min [RTL_PREVIEW_HINTS="Select|Back"] [RTL_PREVIEW_CIRCLE=1]
+sp = os.path.join(out, "style.txt")
+if os.environ.get("RTL_PREVIEW_STYLE") == "min":
+    ws = []
+    for i, t in enumerate(labels):
+        _, tw = text_alpha(t, 940, 40, 28, 23)
+        ws.append(tw)
+    hws = []
+    for i, t in enumerate(os.environ.get("RTL_PREVIEW_HINTS", "Choose|Resume").split("|")):
+        im, tw = text_alpha(t, 400, 32, 24, 17)
+        hws.append(tw)
+        open(os.path.join(out, "hint%d.a" % i), "wb").write(im.tobytes())
+    open(sp, "w").write("1 %d %d %d %d %d %s" % (ws[0], ws[1], ws[2], hws[0], hws[1], os.environ.get("RTL_PREVIEW_CIRCLE", "0")))
+elif os.path.exists(sp):
+    os.remove(sp)
 exe = os.path.join(os.environ.get("TMPDIR", "/tmp"), "rtl_menu_preview")
 subprocess.check_call(["cc", "-std=gnu11", "-O2", "-Wall", "-Wextra", "-o", exe, os.path.join(HERE, "menu_preview.c")])
 subprocess.check_call([exe, out])

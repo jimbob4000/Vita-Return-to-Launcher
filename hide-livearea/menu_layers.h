@@ -44,9 +44,20 @@
 #define ML_ROW_STEP 84
 #define ML_ROWS 3
 #define ML_LABEL_DY 14 /* label strip 40 high at row + 14, baseline at +28 */
+/* 1.2.0: the minimal style (ml_style 1, ps_menu=2): the three items side
+ * by side in one row between two lines, button hints below, no icon or
+ * name. All inside the bands below, so L and F keep their size. */
+#define ML_MIN_TITLE_Y 219 /* "Game paused": strip 40 high, baseline at 248 */
+#define ML_MIN_BOX_Y 280 /* the highlight box: 44 high */
+#define ML_MIN_BOX_H 44
+#define ML_MIN_LABEL_DY 1 /* label strip at box + 1: baseline at 309 (capitals centred) */
+#define ML_MIN_LINE_Y0 196
+#define ML_MIN_LINE_Y1 348
+#define ML_MIN_HINT_Y 481 /* hint strip 32 high, baseline at 505 */
+#define ML_MIN_HINT_H 32
 /* the bands L and F cover */
 #define ML_L_Y0 ML_NAME_Y
-#define ML_L_H (ML_ROW_Y0 + 2 * ML_ROW_STEP + ML_ROW_H + 4 - ML_L_Y0) /* to 488 */
+#define ML_L_H (520 - ML_L_Y0) /* to 520 (1.2.0: the minimal style's hints; was 488) */
 #define ML_F_Y0 (ML_ROW_Y0 - 4)
 #define ML_F_H (2 * ML_ROW_STEP + ML_ROW_H + 8) /* 244 .. 488 */
 #define ML_L_BYTES (ML_W * ML_L_H * 2)
@@ -59,6 +70,13 @@
 #define ML_DARK 79 /* of 256: blur, brightness -17 %, black at 63 % (the XD design) */
 
 static inline int ml_row_top(int r) { return ML_ROW_Y0 + r * ML_ROW_STEP; }
+
+/* The items' boxes: rows (style 0, from x0 .. x1) or one row (style 1,
+ * each its own span, set by the plugin). */
+static int ml_style;
+static int ml_ix[ML_ROWS][2];
+static inline int ml_item_top(int r) { return ml_style ? ML_MIN_BOX_Y : ml_row_top(r); }
+static inline int ml_item_h(void) { return ml_style ? ML_MIN_BOX_H : ML_ROW_H; }
 
 /* ---- background grid: sums of 8 samples a cell, from up to two source
  * rows a grid row; sums is ML_GW * ML_GH * 3 uint16. */
@@ -225,16 +243,25 @@ static inline void ml_compose(uint32_t *fb, uint32_t *fb2, int y0, int y1, int x
         if (ML_ICON_X + x >= xa && ML_ICON_X + x < xb)
           row[ML_ICON_X + x] = ml_over_argb(row[ML_ICON_X + x], s[x]);
     }
-    const uint8_t *la = 0;
-    if (focus >= 0 && F && y >= ml_row_top(focus) - 4 && y < ml_row_top(focus) + ML_ROW_H + 4 && y >= ML_F_Y0 &&
-        y < ML_F_Y0 + ML_F_H)
-      la = ML_F_ROW(F, y);
-    else if (L && y >= ML_L_Y0 && y < ML_L_Y0 + ML_L_H)
+    const uint8_t *la = 0, *lf = 0;
+    int fa = 0, fb_ = 0; /* style 1: F only in the focused box's columns */
+    if (focus >= 0 && F && y >= ml_item_top(focus) - 4 && y < ml_item_top(focus) + ml_item_h() + 4 &&
+        y >= ML_F_Y0 && y < ML_F_Y0 + ML_F_H) {
+      if (!ml_style) {
+        la = ML_F_ROW(F, y);
+      } else {
+        fa = ml_ix[focus][0] - 4;
+        fb_ = ml_ix[focus][1] + 4;
+        lf = ML_F_ROW(F, y);
+      }
+    }
+    if (!la && L && y >= ML_L_Y0 && y < ML_L_Y0 + ML_L_H)
       la = ML_L_ROW(L, y);
-    if (la)
-      for (int x = xa; x < xb; x++)
-        if (la[x * 2])
-          row[x] = ml_over_la(row[x], la + x * 2);
+    for (int x = xa; x < xb; x++) {
+      const uint8_t *p = lf && x >= fa && x < fb_ ? lf + x * 2 : la ? la + x * 2 : 0;
+      if (p && p[0])
+        row[x] = ml_over_la(row[x], p);
+    }
     uint32_t *d = ML_DST_ROW(fb, y), *d2 = fb2 ? ML_DST_ROW(fb2, y) : 0;
     for (int x = xa; x < xb; x++)
       d[x] = row[x];
@@ -244,8 +271,17 @@ static inline void ml_compose(uint32_t *fb, uint32_t *fb2, int y0, int y1, int x
   }
 }
 
-/* The row at screen (x, y), or -1; rows span x0 .. x1. */
+/* The item at screen (x, y), or -1; rows span x0 .. x1 (style 0). Style 1:
+ * the box's columns, and a little above and below it (a finger). */
 static inline int ml_hit(int x, int y, int x0, int x1) {
+  if (ml_style) {
+    if (y < ML_MIN_BOX_Y - 20 || y >= ML_MIN_BOX_Y + ML_MIN_BOX_H + 20)
+      return -1;
+    for (int r = 0; r < ML_ROWS; r++)
+      if (x >= ml_ix[r][0] && x < ml_ix[r][1])
+        return r;
+    return -1;
+  }
   if (x < x0 || x >= x1)
     return -1;
   for (int r = 0; r < ML_ROWS; r++)

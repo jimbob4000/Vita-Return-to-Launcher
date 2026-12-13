@@ -154,7 +154,7 @@ void settings_parse(const char *buf, size_t n, Settings *s) {
           if (strlen(lock_names[i]) == vl && strncasecmp(v, lock_names[i], vl) == 0)
             s->lockscreen = i;
         break;
-      case 8: s->ps_menu = parse_uint(v, vl, 1) != 0; break;
+      case 8: s->ps_menu = (int)parse_uint(v, vl, 1) == 2 ? 2 : parse_uint(v, vl, 1) != 0; break;
       }
     }
     p = e + 1;
@@ -179,7 +179,7 @@ static size_t value_line(const Settings *s, int key, char *out, size_t cap) {
   case 5: snprintf(val, sizeof(val), "%u", s->return_delay_ms); break;
   case 6: snprintf(val, sizeof(val), "%d", s->hide_livearea ? 1 : 0); break;
   case 7: snprintf(val, sizeof(val), "%s", lock_names[s->lockscreen]); break;
-  case 8: snprintf(val, sizeof(val), "%d", s->ps_menu ? 1 : 0); break;
+  case 8: snprintf(val, sizeof(val), "%d", s->ps_menu == 2 ? 2 : s->ps_menu ? 1 : 0); break;
   }
   int r = snprintf(out, cap, "%s=%s", keys[key], val);
   return r < 0 || (size_t)r >= cap ? 0 : (size_t)r;

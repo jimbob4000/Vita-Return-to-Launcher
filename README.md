@@ -28,9 +28,12 @@ Requires HENkaku/taiHEN. Tested on firmware 3.65.
 
 ### PS menu in games
 
-Press PS in a game your launcher started: the game pauses and the menu opens on its picture. PS again resumes, holding PS still opens the quick menu, and after 30 s without input the game carries on. Turn it off with **PS menu in games**, or `ps_menu=0`.
+Press PS in a game your launcher started: the game pauses and the menu opens on its picture. PS again resumes, holding PS still opens the quick menu, and after 30 s without input the game carries on. Turn it off with **PS menu in games**, or `ps_menu=0`. **Minimal** (`ps_menu=2`) shows the three choices in one row, with no game icon or name.
 
-<img src="docs/screenshots/ps_menu.jpg" width="49%" alt="The PS menu in a game">
+<p>
+  <img src="docs/screenshots/ps_menu.jpg" width="49%" alt="The PS menu in a game">
+  <img src="docs/screenshots/ps_menu_minimal.jpg" width="49%" alt="The minimal PS menu">
+</p>
 
 - **Only once the game has loaded.** On a game's start-up image, PS opens LiveArea as before.
 - **Games with their own PS-button menu** (DSVita, for example): choose **Resume game**, and the game's own menu works as usual.
@@ -89,7 +92,7 @@ The app also works with a plugin installed by hand: it finds the lines under `*m
 | `input_cancels` | `1` | A touch or button press on LiveArea also keeps you there |
 | `return_delay_ms` | `1000` | Wait after you close a game before the launcher opens (0–30000) |
 | `hide_livearea` | `1` | Black screen instead of LiveArea while a game starts or closes, and a quiet start-up with autoboot (needs the kernel plugin) |
-| `ps_menu` | `1` | PS in a game your launcher started opens Resume / Quit / Go to LiveArea (needs the kernel plugin) |
+| `ps_menu` | `1` | PS in a game your launcher started opens Resume / Quit / Go to LiveArea (needs the kernel plugin); `2`: the minimal style, one row with no game icon or name |
 | `lockscreen` | `system` | `boot`: skip the lock screen at start-up; `never`: also on wake. Applies after a restart |
 
 More detail: [plugin/README.md](plugin/README.md).

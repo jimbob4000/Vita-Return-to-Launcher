@@ -13,6 +13,7 @@
 #                   closes (needs return-to-launcher-hide-livearea.skprx)
 # ps_menu           1 = PS in a game your launcher started shows Resume / Quit /
 #                   LiveArea instead of LiveArea (needs the same plugin)
+#                   2 = the same, minimal: one row, no game icon or name
 # lockscreen        system = as the Vita does, boot = skip it when the Vita
 #                   starts, never = skip it at start and on wake. Skipping it
 #                   skips the passcode too. Applies after a restart.

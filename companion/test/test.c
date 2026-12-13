@@ -312,6 +312,17 @@ static void settings_tests(void) {
   check("ps_menu: on by default", s.ps_menu == 1);
   settings_parse("ps_menu=0\n", 10, &s);
   check("ps_menu=0 parsed", s.ps_menu == 0);
+  settings_parse("ps_menu=2\n", 10, &s);
+  check("ps_menu=2 (minimal, 1.2.0) parsed", s.ps_menu == 2);
+  {
+    char ob[256];
+    size_t on = settings_write("ps_menu=1\n", 10, &s, ob, sizeof(ob));
+    Settings s2;
+    settings_parse(ob, on, &s2);
+    check("ps_menu=2 written back as 2", s2.ps_menu == 2 && strstr(ob, "ps_menu=2") != NULL);
+  }
+  settings_parse("ps_menu=7\n", 10, &s);
+  check("ps_menu=7 (unknown) -> on, as the plugin", s.ps_menu == 1);
   settings_parse("skip_button=BANANA\n", 19, &s);
   check("parse: unknown skip button -> UP (as the plugin)", s.skip == 0);
 

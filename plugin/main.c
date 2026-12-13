@@ -117,7 +117,7 @@ static struct {
   unsigned launch_window_ms;
   int input_cancels;
   int hide_livearea; /* use return-to-launcher-hide-livearea.skprx if installed */
-  int ps_menu;       /* its PS menu (1.5+) in games the launcher started */
+  int ps_menu;       /* its PS menu (1.5+) in games the launcher started; 2: minimal (1.2.0) */
   int lockscreen;    /* LS_SYSTEM, LS_BOOT, LS_NEVER (lockscreen.c), at start only */
 } cfg;
 
@@ -328,7 +328,7 @@ static void config_kv(const char *k, int kl, const char *v, int vl) {
   else if (key_is(k, kl, "hide_livearea"))
     cfg.hide_livearea = parse_uint(v, vl, 1) != 0;
   else if (key_is(k, kl, "ps_menu"))
-    cfg.ps_menu = parse_uint(v, vl, 1) != 0;
+    cfg.ps_menu = (int)parse_uint(v, vl, 1) == 2 ? 2 : parse_uint(v, vl, 1) != 0;
   else if (key_is(k, kl, "lockscreen"))
     cfg.lockscreen = ls_parse(v, vl);
 }
@@ -736,6 +736,7 @@ static struct {
   SceUID m_pid;       /* 1.5+: the game the PS menu is armed for, 0 = none */
   int m_showing;
   char m_art[10];     /* 1.6+: the title whose icon and name the menu has */
+  int m_art_style;    /* 1.2.0: and in which style (1 minimal) */
   int m_off;          /* 1.11: told the kernel the menu is off (its screens go back) */
 } hide;
 
@@ -832,7 +833,12 @@ static void on_close_request(int kind, int arg) {
 #ifndef RTL_HOST_TEST
 #include "menu_art.c"
 #else
-static void menu_art(const char *id) { (void)id; rtlMenuLayer(RTL_MENU_LAYER_BUILTIN, 0, 0, NULL); }
+static int menu_art_style_drawn = -1; /* the host test: the style asked for */
+static void menu_art(const char *id, int style) {
+  (void)id;
+  menu_art_style_drawn = style;
+  rtlMenuLayer(RTL_MENU_LAYER_BUILTIN, 0, 0, NULL);
+}
 #endif
 
 /* 1.1.0 (kernel 0x010E): SceShell's own PS-button lock, the one video apps
@@ -951,9 +957,12 @@ static void menu_step(void) {
   } else if (cfg.ps_menu) {
     hide.m_off = 0;
   }
-  if (want && hide.ver >= RTL_MENU_LAYER_VER && sceClibStrncmp(hide.m_art, st.trk.id, 9) != 0) {
-    menu_art(st.trk.id); /* its icon, name and labels, once per title */
+  int style = cfg.ps_menu == 2 && hide.ver >= RTL_MENU_STYLE_VER;
+  if (want && hide.ver >= RTL_MENU_LAYER_VER &&
+      (sceClibStrncmp(hide.m_art, st.trk.id, 9) != 0 || hide.m_art_style != style)) {
+    menu_art(st.trk.id, style); /* its icon, name and labels, once per title (and style) */
     sceClibMemcpy(hide.m_art, st.trk.id, sizeof(hide.m_art));
+    hide.m_art_style = style;
   }
   if (want != hide.m_pid) {
     int r = rtlMenuArm(want);

@@ -29,6 +29,7 @@ int main(int argc, char **argv) {
   uint32_t *bg = load(d, "bg.rgba", ML_W * ML_H * 4);
   uint32_t *icon = load(d, "icon.rgba", ML_ICON_BYTES);
   MdArt art;
+  memset(&art, 0, sizeof(art));
   art.name = load(d, "name.a", ML_W * ML_NAME_H);
   char f[32];
   for (int i = 0; i < ML_ROWS; i++) {
@@ -42,11 +43,33 @@ int main(int argc, char **argv) {
   if (fscanf(fp, "%d", &widest) != 1) return 1;
   fclose(fp);
   md_row_span(widest, &art.x0, &art.x1);
+  /* 1.2.0 minimal style: style.txt "1 <w0> <w1> <w2> <hint w0> <hint w1> <confirm circle>",
+   * hint0.a / hint1.a (MD_HINT_W x ML_MIN_HINT_H) */
+  snprintf(p, sizeof(p), "%s/style.txt", d);
+  fp = fopen(p, "r");
+  if (fp) {
+    if (fscanf(fp, "%d %d %d %d %d %d %d", &art.style, &art.lw[0], &art.lw[1], &art.lw[2], &art.hw[0], &art.hw[1],
+               &art.confirm_circle) != 7)
+      return 1;
+    fclose(fp);
+    art.hint[0] = load(d, "hint0.a", MD_HINT_W * ML_MIN_HINT_H);
+    art.hint[1] = load(d, "hint1.a", MD_HINT_W * ML_MIN_HINT_H);
+    icon = NULL; /* name.a: the title ("Game paused") */
+    if (art.style && md_min_layout(&art) < 0) {
+      fprintf(stderr, "labels too wide for one row\n");
+      return 1;
+    }
+    ml_style = art.style;
+    for (int r = 0; r < ML_ROWS; r++) {
+      ml_ix[r][0] = art.ix[r][0];
+      ml_ix[r][1] = art.ix[r][1];
+    }
+  }
   unsigned char *L = calloc(1, ML_L_BYTES), *F = calloc(1, ML_F_BYTES);
   for (int y = 0; y < ML_L_H; y += 40) /* in bands, as the plugin does */
-    md_band(L + y * ML_W * 2, ML_L_Y0 + y, ML_L_H - y < 40 ? ML_L_H - y : 40, 0, &art);
+    (art.style ? md_band_min : md_band)(L + y * ML_W * 2, ML_L_Y0 + y, ML_L_H - y < 40 ? ML_L_H - y : 40, 0, &art);
   for (int y = 0; y < ML_F_H; y += 40)
-    md_band(F + y * ML_W * 2, ML_F_Y0 + y, ML_F_H - y < 40 ? ML_F_H - y : 40, 1, &art);
+    (art.style ? md_band_min : md_band)(F + y * ML_W * 2, ML_F_Y0 + y, ML_F_H - y < 40 ? ML_F_H - y : 40, 1, &art);
   if (layers_only) {
     snprintf(p, sizeof(p), "%s/L.la", d);
     fp = fopen(p, "wb"); fwrite(L, 1, ML_L_BYTES, fp); fclose(fp);

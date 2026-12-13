@@ -39,6 +39,8 @@ void *memcpy(void *d, const void *s, unsigned int n) { return sceClibMemcpy(d, s
 #define NAME_BOLD  6.0f /* only where there is no bold face */
 #define LABEL_SIZE 21.0f
 #define LABEL_BOLD 6.0f
+#define HINT_SIZE  17.5f /* 1.2.0 minimal style: the button hints */
+#define TITLE_SIZE 25.0f /* and its title */
 
 /* the rows, top to bottom, by system language (registry
  * /CONFIG/SYSTEM/language). "game" though it may be an app: clearer. */
@@ -63,6 +65,31 @@ static const char *const art_labels[20][3] = {
     {"Continuar jogo", "Sair do jogo", "Ir para LiveArea"},          /* 17 Portuguese (BR) */
     {"Resume game", "Quit game", "Go to LiveArea"},                  /* 18 English (UK) */
     {"Oyuna devam et", "Oyundan çık", "LiveArea'ya git"},            /* 19 Turkish */
+};
+
+/* 1.2.0 minimal style: the title, then the button hints (confirm, back:
+ * back resumes the game), by system language */
+static const char *const art_min_text[20][3] = {
+    {"一時停止中", "決定", "再開"},                       /* 0 Japanese */
+    {"Game paused", "Choose", "Resume"},                  /* 1 English (US) */
+    {"Jeu en pause", "Choisir", "Reprendre"},             /* 2 French */
+    {"Juego en pausa", "Elegir", "Reanudar"},             /* 3 Spanish */
+    {"Spiel pausiert", "Auswählen", "Fortsetzen"},        /* 4 German */
+    {"Gioco in pausa", "Scegli", "Riprendi"},             /* 5 Italian */
+    {"Spel gepauzeerd", "Kiezen", "Hervatten"},           /* 6 Dutch */
+    {"Jogo em pausa", "Escolher", "Retomar"},             /* 7 Portuguese */
+    {"Игра приостановлена", "Выбрать", "Продолжить"},     /* 8 Russian */
+    {"게임 일시 정지", "선택", "계속하기"},               /* 9 Korean */
+    {"遊戲已暫停", "選擇", "繼續"},                       /* 10 Chinese (traditional) */
+    {"游戏已暂停", "选择", "继续"},                       /* 11 Chinese (simplified) */
+    {"Peli tauolla", "Valitse", "Jatka"},                 /* 12 Finnish */
+    {"Spelet är pausat", "Välj", "Fortsätt"},             /* 13 Swedish */
+    {"Spillet er sat på pause", "Vælg", "Genoptag"},      /* 14 Danish */
+    {"Spillet er satt på pause", "Velg", "Fortsett"},     /* 15 Norwegian */
+    {"Gra wstrzymana", "Wybierz", "Wznów"},               /* 16 Polish */
+    {"Jogo pausado", "Escolher", "Continuar"},            /* 17 Portuguese (Brazil) */
+    {"Game paused", "Choose", "Resume"},                  /* 18 English (UK) */
+    {"Oyun duraklatıldı", "Seç", "Devam et"},             /* 19 Turkish */
 };
 
 typedef ScePvfLibId (*ArtNewLib)(ScePvfInitRec *, ScePvfError *);
@@ -377,7 +404,7 @@ static int art_bands(int which, const MdArt *art, unsigned char *band) {
   int y0 = which == RTL_MENU_LAYER_L ? ML_L_Y0 : ML_F_Y0, h = which == RTL_MENU_LAYER_L ? ML_L_H : ML_F_H;
   for (int y = 0; y < h; y += ART_BAND) {
     int n = h - y < ART_BAND ? h - y : ART_BAND;
-    md_band(band, y0 + y, n, which == RTL_MENU_LAYER_F, art);
+    (art->style ? md_band_min : md_band)(band, y0 + y, n, which == RTL_MENU_LAYER_F, art);
     int r = art_layer(which, y0 + y, n, band);
     if (r < 0)
       return r;
@@ -385,8 +412,10 @@ static int art_bands(int which, const MdArt *art, unsigned char *band) {
   return 0;
 }
 
-/* Builds the art for `id` and hands it over; logs what it got. */
-static void menu_art(const char *id) {
+/* Builds the art for `id` and hands it over; logs what it got. style 1:
+ * the minimal one (no icon or name, one row, hints), if the kernel plugin
+ * has it (0x010F) and the labels fit on one row; else the usual one. */
+static void menu_art(const char *id, int style) {
   SceUInt64 t0 = now_ms();
   if (art_layer(RTL_MENU_LAYER_BUILTIN, 0, 0, NULL) < 0) /* the built-in screen again */
     return;
@@ -403,8 +432,9 @@ static void menu_art(const char *id) {
   art_heap = (char *)m;
   unsigned char *file = m + ART_HEAP, *work = file + ART_FILE;
   uint32_t *icon = (uint32_t *)(work + ART_WORK);
-  int icon_r = art_icon(id, file, work, icon), icon_p = -100, name_w = -100, lab_w[3] = {-100, -100, -100};
-  int l_r = -100, f_r = -100, span_r = -100;
+  int icon_r = style ? -100 : art_icon(id, file, work, icon), icon_p = -100, name_w = -100;
+  int lab_w[3] = {-100, -100, -100}, hint_w[2] = {-100, -100};
+  int l_r = -100, f_r = -100, span_r = -100, items_r = 0;
   if (!icon_r)
     icon_p = art_layer(RTL_MENU_LAYER_ICON, 0, 0, icon);
 
@@ -433,7 +463,8 @@ static void menu_art(const char *id) {
       }
       /* the icon is handed over: work now holds the name and labels */
       unsigned char *name = work, *lab = work + ML_W * ML_NAME_H;
-      if (!art_title(id, lang, work, ART_WORK, title, sizeof(title)) && title[0] && title[1]) {
+      unsigned char *hint = lab + ML_ROWS * MD_LABEL_W * MD_LABEL_H; /* 2 x 400 x 32 after the labels */
+      if (!style && !art_title(id, lang, work, ART_WORK, title, sizeof(title)) && title[0] && title[1]) {
         name_w = art_text(title, NAME_SIZE, NAME_BOLD, lang, name, ML_W, ML_NAME_H, 29, 880);
         if (name_w >= 0)
           art.name = name;
@@ -448,6 +479,30 @@ static void menu_art(const char *id) {
             widest = lab_w[r];
         }
       }
+      if (style) {
+        int a = 1;
+        if (sceRegMgrGetKeyInt("/CONFIG/SYSTEM", "button_assign", &a) < 0)
+          a = 1;
+        art.confirm_circle = a == 0;
+        for (int k = 0; k < 2; k++) {
+          unsigned char *h = hint + k * MD_HINT_W * ML_MIN_HINT_H;
+          hint_w[k] = art_text(art_min_text[lang][1 + k], HINT_SIZE, LABEL_BOLD, lang, h, MD_HINT_W, ML_MIN_HINT_H, 24, 0);
+          if (hint_w[k] >= 0) {
+            art.hint[k] = h;
+            art.hw[k] = hint_w[k];
+          }
+        }
+        name_w = art_text(art_min_text[lang][0], TITLE_SIZE, NAME_BOLD, lang, name, ML_W, ML_NAME_H, 29, 880);
+        if (name_w >= 0)
+          art.name = name; /* the title, where the name goes in the usual style */
+        for (int r = 0; r < ML_ROWS; r++)
+          art.lw[r] = lab_w[r];
+        art.style = 1;
+        if (!art.label[0] || !art.label[1] || !art.label[2] || md_min_layout(&art) < 0) {
+          art.style = 0; /* the usual rows, without icon or name */
+          art.name = NULL;
+        }
+      }
       for (int k = 0; k < F_N; k++)
         if (art_font[k])
           apvf.close(art_font[k]);
@@ -455,10 +510,13 @@ static void menu_art(const char *id) {
       art_lib = NULL;
       /* every label, or the built-in English rows stay */
       if (art.label[0] && art.label[1] && art.label[2]) {
-        md_row_span(widest, &art.x0, &art.x1);
+        if (!art.style)
+          md_row_span(widest, &art.x0, &art.x1);
         l_r = art_bands(RTL_MENU_LAYER_L, &art, file);
         f_r = l_r < 0 ? -100 : art_bands(RTL_MENU_LAYER_F, &art, file);
-        span_r = f_r < 0 ? -100 : art_layer(RTL_MENU_LAYER_SPAN, art.x0, art.x1, NULL);
+        if (art.style && f_r >= 0)
+          items_r = art_layer(RTL_MENU_LAYER_ITEMS, 1, 0, art.ix);
+        span_r = f_r < 0 || items_r < 0 ? -100 : art_layer(RTL_MENU_LAYER_SPAN, art.x0, art.x1, NULL);
         if (l_r < 0 || f_r < 0 || span_r < 0)
           art_layer(RTL_MENU_LAYER_BUILTIN, 0, 0, NULL); /* not half of one */
       }
@@ -471,7 +529,11 @@ static void menu_art(const char *id) {
            "(rows %d..%d); fonts %d (newlib %s)%s",
            icon_r, icon_p, title, name_w, lab_w[0], lab_w[1], lab_w[2], l_r, f_r, span_r, art.x0, art.x1,
            apvf.found, art_lib_ok ? "ok" : "failed", art_used_synth ? "; made-up bold used" : "");
-  log_line("PS menu: art for %s: icon %s, name %s, rows %s (language %d, font memory %u KB, %u ms)", id,
-           icon_p == 0 ? "yes" : "none", name_w >= 0 && l_r == 0 ? "yes" : "none",
-           span_r == 0 ? "yes" : "built-in English", lang, art_heap_used / 1024, (unsigned)(now_ms() - t0));
+  if (style && (!art.style || items_r != 0))
+    log_line("PS menu: minimal style not drawn (hints %d/%d, one row %s, kernel %d): usual rows", hint_w[0],
+             hint_w[1], art.style ? "fits" : "too wide", items_r);
+  log_line("PS menu: art for %s: %s, icon %s, name %s, rows %s (language %d, font memory %u KB, %u ms)", id,
+           art.style && span_r == 0 ? "minimal" : "full", icon_p == 0 ? "yes" : "none",
+           name_w >= 0 && l_r == 0 ? "yes" : "none", span_r == 0 ? "yes" : "built-in English", lang,
+           art_heap_used / 1024, (unsigned)(now_ms() - t0));
 }

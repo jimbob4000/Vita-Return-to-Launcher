@@ -18,7 +18,7 @@ typedef struct {
   unsigned return_delay_ms;
   int hide_livearea;
   int lockscreen;          /* index into lock_names: system, boot, never */
-  int ps_menu;             /* PS in a game the launcher started: our menu */
+  int ps_menu;             /* PS in a game the launcher started: our menu (1), minimal (2, 1.2.0) */
 } Settings;
 
 extern const char *const lock_names[];

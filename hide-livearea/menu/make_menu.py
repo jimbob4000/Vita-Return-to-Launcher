@@ -16,7 +16,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 PLUGIN_TEST = os.path.join(HERE, "..", "..", "plugin", "test")
 FONT = "/System/Library/Fonts/HelveticaNeue.ttc"
 LABELS = ["Resume game", "Quit game", "Go to LiveArea"]  # rows top to bottom
-W, L_H, F_H = 960, 300, 244  # as menu_layers.h
+W, L_H, F_H = 960, 332, 244  # as menu_layers.h
 
 
 def steep(v):

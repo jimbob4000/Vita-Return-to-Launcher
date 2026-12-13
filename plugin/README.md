@@ -64,7 +64,7 @@ If there is no config.txt, the plugin writes one: a short guide to each setting 
 | `input_cancels` | `1` | `1`: a new touch or press on LiveArea cancels a return, and marks a game started after a launcher quit as yours. `0`: only the skip button counts |
 | `return_delay_ms` | `1000` | Wait after a game is closed from LiveArea (0–30000). At least 1500 when the game ended by itself |
 | `hide_livearea` | `1` | Black screen instead of LiveArea while a game starts or closes, and the quiet start-up with autoboot, if the kernel plugin is installed |
-| `ps_menu` | `1` | The PS menu in games your launcher started, if the kernel plugin is installed |
+| `ps_menu` | `1` | The PS menu in games your launcher started, if the kernel plugin is installed; `2`: minimal (one row, no icon or name; kernel plugin 1.2.0) |
 | `lockscreen` | `system` | `system`, `boot` (skip it at start-up) or `never` (also on wake). Read at start-up only |
 | `skip_lookback_ms` | `5000` | How long before the close the skip button still counts |
 | `launch_window_ms` | `8000` | A game must appear this soon after the launcher exits (maximum 15000) |

@@ -918,6 +918,20 @@ int main(int argc, char **argv) {
   front(NULL, 0); run(3000); die(21); run(6000);
   launch_from("RFCLAUDE1", "PCSE00089", 22, 3000); run(5000);
   expect_int("  another title: new art", menu_patches, 2);
+  /* 1.2.0: ps_menu=2, the minimal style, only with a kernel plugin that has it */
+  hide_kver = 0x010F;
+  reset_with("launchers=RFCLAUDE1\nps_menu=2\n"); launch_from("RFCLAUDE1", "PCSE00053", 20, 3000); run(5000);
+  expect_int("ps_menu=2 -> minimal", cfg.ps_menu, 2);
+  expect_int("  armed as usual", menu_arms > 0, 1);
+  expect_int("  art drawn in the minimal style (kernel 0x010F)", menu_art_style_drawn, 1);
+  hide_kver = 0x010E;
+  reset_with("launchers=RFCLAUDE1\nps_menu=2\n"); launch_from("RFCLAUDE1", "PCSE00053", 20, 3000); run(5000);
+  expect_int("ps_menu=2, kernel 0x010E -> the usual art", menu_art_style_drawn, 0);
+  hide_kver = 0x010F;
+  reset_with("launchers=RFCLAUDE1\nps_menu=1\n"); launch_from("RFCLAUDE1", "PCSE00053", 20, 3000); run(5000);
+  expect_int("ps_menu=1 -> the usual art", menu_art_style_drawn, 0);
+  reset_with("launchers=RFCLAUDE1\nps_menu=7\n");
+  expect_int("ps_menu=7 (unknown) -> on, usual", cfg.ps_menu, 1);
   hide_kver = 0x0104;
   reset(); launch_from("RFCLAUDE1", "PCSE00053", 20, 3000); run(5000);
   expect_int("PS menu: kernel 1.4 -> no menu calls at all", menu_arms, 0);

@@ -187,7 +187,13 @@ static volatile unsigned mi_capture_us, mi_compose_us, mi_move_us;
 static volatile int sh_touch_n, sh_touch_x, sh_touch_y;
 static volatile SceUInt64 sh_touch_t;
 /* the left stick's up-down, as LiveArea read it (port 0), and our own read */
-static volatile int sh_ly = -1;
+/* 1.2.0: the stick's further axis from the centre, as one value (left or
+ * up: below 128): items are side by side in the minimal style */
+static int menu_axis(int lx, int ly) {
+  int dx = lx - 128, dy = ly - 128;
+  return (dx < 0 ? -dx : dx) > (dy < 0 ? -dy : dy) ? lx : ly;
+}
+static volatile int sh_ly = -1, sh_lx = 128; /* 1.2.0: left-right too */
 static volatile SceUInt64 sh_ly_t;
 static volatile int mi_ly_min = 255, mi_ly_max = 0, mi_ly_src; /* 1 LiveArea's, 2 ours */
 static unsigned char *menu_mem;      /* working memory: from a PS press until the menu closes */
@@ -227,6 +233,7 @@ static volatile const void *app_base;        /* ... and where it was, its format
 static volatile int app_pitch, app_fmt, app_w, app_h;
 static int menu_focus;                       /* the highlighted row */
 static int menu_x0 = 260, menu_x1 = 700;     /* the rows' span (touch) */
+static int menu_art_style;                   /* 1.2.0: the plugin's art is style 1 (ml_style while it shows) */
 static int menu_icon_ok;                     /* the plugin gave an icon */
 static int menu_bg;                          /* RTL_MENU_BG_*: the last picture */
 static const int menu_row_choice[ML_ROWS] = {RTL_MENU_RESUME, RTL_MENU_QUIT, RTL_MENU_LIVEAREA};
@@ -351,6 +358,7 @@ static void mask_out(int touch, int port, void *data, int n) {
     unsigned char cd[16];
     if (ksceKernelCopyFromUser(cd, (char *)data + (n - 1) * sizeof(SceCtrlData), sizeof(cd)) >= 0) {
       sh_ly = cd[13]; /* SceCtrlData: buttons at 8, lx ly rx ry at 12.. */
+      sh_lx = cd[12];
       sh_ly_t = now_us();
     }
   }
@@ -480,6 +488,7 @@ static const uint8_t *menu_row(int k, int y) {
 static void menu_builtin(void) {
   menu_art_ok = 0;
   menu_icon_ok = 0;
+  menu_art_style = 0;
   menu_x0 = 260;
   menu_x1 = 700;
   for (int k = 0; k < 2; k++) {
@@ -556,6 +565,7 @@ static int menu_work_get(void) {
   menu_mem = menu_work_base;
   int ok = menu_art_ok && menu_row_index(0, menu_art_mem + ART_RLE_L, menu_art[0].len) &&
            menu_row_index(1, menu_art_mem + ART_RLE_F, menu_art[1].len);
+  ml_style = ok ? menu_art_style : 0;
   if (!ok) { /* the built-in rows (their span too) */
     if (menu_art_ok) {
       menu_x0 = 260;
@@ -848,6 +858,18 @@ static void menu_sync(void) {
   menu_sync_y0 = -1;
 }
 
+/* the columns a highlight move from item f0 to f1 changes: the rows' span,
+ * or (style 1) from one box to the other */
+static void menu_move_span(int f0, int f1, int *x0, int *x1) {
+  if (!ml_style) {
+    *x0 = menu_x0;
+    *x1 = menu_x1;
+    return;
+  }
+  *x0 = ml_ix[f0][0] < ml_ix[f1][0] ? ml_ix[f0][0] : ml_ix[f1][0];
+  *x1 = ml_ix[f0][1] > ml_ix[f1][1] ? ml_ix[f0][1] : ml_ix[f1][1];
+}
+
 static void menu_set_focus(int f) {
   if (f < 0 || f >= ML_ROWS || f == menu_focus)
     return;
@@ -857,10 +879,11 @@ static void menu_set_focus(int f) {
   }
   SceUInt64 t0 = now_us();
   menu_sync();
-  int a = ml_row_top(menu_focus) - 4, b = ml_row_top(f) - 4, h = ML_ROW_H + 8;
+  int a = ml_item_top(menu_focus) - 4, b = ml_item_top(f) - 4, h = ml_item_h() + 8, sx0, sx1;
+  menu_move_span(menu_focus, f, &sx0, &sx1);
   menu_focus = f;
   int g = menu_sz_g(), o = menu_sz_o();
-  int xa = (menu_x0 - 4) & ~(g > 2 ? g - 1 : 1), xb = (menu_x1 + 4 + (g > 2 ? g - 1 : 1)) & ~(g > 2 ? g - 1 : 1);
+  int xa = (sx0 - 4) & ~(g > 2 ? g - 1 : 1), xb = (sx1 + 4 + (g > 2 ? g - 1 : 1)) & ~(g > 2 ? g - 1 : 1);
   if (xa < 0)
     xa = 0;
   if (xb > ML_W)
@@ -1092,6 +1115,7 @@ static void gf_rows(void) {
   menu_mem = gf_mem;
   int ok = menu_art_ok && menu_row_index(0, menu_art_mem + ART_RLE_L, menu_art[0].len) &&
            menu_row_index(1, menu_art_mem + ART_RLE_F, menu_art[1].len);
+  ml_style = ok ? menu_art_style : 0;
   if (!ok) {
     if (menu_art_ok) {
       menu_x0 = 260;
@@ -1164,14 +1188,15 @@ static void gf_paint(int y0, int y1, int xa, int xb) {
 static void gf_set_focus(int f) {
   if (f < 0 || f >= ML_ROWS || f == menu_focus)
     return;
-  int a = ml_row_top(menu_focus) - 4, b = ml_row_top(f) - 4, h = ML_ROW_H + 8;
+  int a = ml_item_top(menu_focus) - 4, b = ml_item_top(f) - 4, h = ml_item_h() + 8, sx0, sx1;
   if (gf_sc == 2) { /* whole 2 x 2 blocks */
     a &= ~1;
     b &= ~1;
     h = (h + 2) & ~1;
   }
+  menu_move_span(menu_focus, f, &sx0, &sx1);
   menu_focus = f;
-  int xa = (menu_x0 - 4) & ~1, xb = (menu_x1 + 5) & ~1;
+  int xa = (sx0 - 4) & ~1, xb = (sx1 + 5) & ~1;
   if (xa < 0)
     xa = 0;
   if (xb > ML_W)
@@ -1442,7 +1467,7 @@ static int ig_step(int b, int rise, const SceCtrlData *pad) {
     if (t - ig_t1 >= MENU_IGNORE_US) {
       static int stick_dir;
       static SceUInt64 stick_next;
-      int ly = (pad->lx || pad->ly || pad->rx || pad->ry) ? pad->ly : 128;
+      int ly = (pad->lx || pad->ly || pad->rx || pad->ry) ? menu_axis(pad->lx, pad->ly) : 128;
       int sd = ly < 128 - MENU_STICK_ON ? -1 : ly > 128 + MENU_STICK_ON ? 1 : 0, mv = 0;
       if (sd && sd != stick_dir) {
         stick_dir = sd;
@@ -1456,9 +1481,9 @@ static int ig_step(int b, int rise, const SceCtrlData *pad) {
       }
       if ((rise & 0x0001FFFF) || mv)
         menu_active_t = t;
-      if ((rise & SCE_CTRL_UP) || mv < 0)
+      if ((rise & (SCE_CTRL_UP | SCE_CTRL_LEFT)) || mv < 0)
         menu_set_focus(menu_focus - 1);
-      else if ((rise & SCE_CTRL_DOWN) || mv > 0)
+      else if ((rise & (SCE_CTRL_DOWN | SCE_CTRL_RIGHT)) || mv > 0)
         menu_set_focus(menu_focus + 1);
       else if (rise & menu_key_ok)
         menu_choose(menu_row_choice[menu_focus]);
@@ -1718,7 +1743,7 @@ static void menu_poll(void) {
   static SceUInt64 stick_next;
   /* ours only if it reads like a stick (all zeros: no stick data, not "up") */
   int sh_ok = sh_ly >= 0 && t - sh_ly_t < 100 * 1000, own_ok = pad.lx || pad.ly || pad.rx || pad.ry;
-  int ly = sh_ok ? sh_ly : own_ok ? pad.ly : 128;
+  int ly = sh_ok ? menu_axis(sh_lx, sh_ly) : own_ok ? menu_axis(pad.lx, pad.ly) : 128;
   mi_ly_src = sh_ok ? 1 : own_ok ? 2 : 0;
   if (ly < mi_ly_min)
     mi_ly_min = ly;
@@ -1738,9 +1763,9 @@ static void menu_poll(void) {
   }
   if ((rise & 0x0001FFFF) || stick_move)
     menu_active_t = t; /* any key or the stick: still in use */
-  if ((rise & SCE_CTRL_UP) || stick_move < 0)
+  if ((rise & (SCE_CTRL_UP | SCE_CTRL_LEFT)) || stick_move < 0)
     menu_set_focus(menu_focus - 1);
-  else if ((rise & SCE_CTRL_DOWN) || stick_move > 0)
+  else if ((rise & (SCE_CTRL_DOWN | SCE_CTRL_RIGHT)) || stick_move > 0)
     menu_set_focus(menu_focus + 1);
   else if (rise & menu_key_ok)
     menu_choose(menu_row_choice[menu_focus]);
@@ -1863,6 +1888,24 @@ int rtlMenuLayer(int which, int y, int rows, const void *px) {
       }
     } else if (which == RTL_MENU_LAYER_BUILTIN) {
       menu_builtin();
+    } else if (which == RTL_MENU_LAYER_ITEMS) {
+      int ix[ML_ROWS][2];
+      if (y != 1 || !px || !menu_art[0].done || !menu_art[1].done)
+        r = -2;
+      else if (ksceKernelCopyFromUser(ix, px, sizeof(ix)) < 0)
+        r = -4;
+      else {
+        for (int k = 0; k < ML_ROWS && !r; k++)
+          if (ix[k][0] < 0 || ix[k][1] > ML_W || ix[k][0] >= ix[k][1] || (k && ix[k][0] < ix[k - 1][1]))
+            r = -2;
+        if (!r) {
+          for (int k = 0; k < ML_ROWS; k++) {
+            ml_ix[k][0] = ix[k][0];
+            ml_ix[k][1] = ix[k][1];
+          }
+          menu_art_style = 1;
+        }
+      }
     } else if (which == RTL_MENU_LAYER_SPAN) {
       if (y < 0 || rows > ML_W || y >= rows || !menu_art[0].done || !menu_art[1].done)
         r = -2;

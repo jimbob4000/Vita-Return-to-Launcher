@@ -972,7 +972,7 @@ static void draw_settings(void) {
   snprintf(v[3], 64, "%u ms", edit.return_delay_ms);
   snprintf(v[4], 64, "%s", tr(edit.hide_livearea ? S_ON : S_OFF));
   static const int locks[] = {S_LOCK_SHOW, S_LOCK_SKIP_START, S_LOCK_NEVER};
-  snprintf(v[5], 64, "%s", tr(edit.ps_menu ? S_ON : S_OFF));
+  snprintf(v[5], 64, "%s", tr(edit.ps_menu == 2 ? S_PSMENU_MIN : edit.ps_menu ? S_PSMENU_FULL : S_OFF));
   snprintf(v[6], 64, "%s", tr(locks[edit.lockscreen]));
   static const int names[NSET] = {S_SET_PLUGIN, S_SET_SKIP, S_SET_INPUT, S_SET_WAIT,
                                   S_SET_HIDE, S_SET_PSMENU, S_SET_LOCK};
@@ -1025,7 +1025,7 @@ static void settings_screen(void) {
         break;
       }
       case 4: if (d) edit.hide_livearea = !edit.hide_livearea; break;
-      case 5: if (d) edit.ps_menu = !edit.ps_menu; break;
+      case 5: if (d) edit.ps_menu = (edit.ps_menu + d + 3) % 3; break; /* off, full, minimal */
       case 6: if (d) edit.lockscreen = (edit.lockscreen + d + lock_count) % lock_count; break;
       }
     }

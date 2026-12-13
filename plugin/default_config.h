@@ -18,6 +18,7 @@ static const char DEFAULT_CONFIG[] =
 "#                   closes (needs return-to-launcher-hide-livearea.skprx)\n"
 "# ps_menu           1 = PS in a game your launcher started shows Resume / Quit /\n"
 "#                   LiveArea instead of LiveArea (needs the same plugin)\n"
+"#                   2 = the same, minimal: one row, no game icon or name\n"
 "# lockscreen        system = as the Vita does, boot = skip it when the Vita\n"
 "#                   starts, never = skip it at start and on wake. Skipping it\n"
 "#                   skips the passcode too. Applies after a restart.\n"
