@@ -993,6 +993,15 @@ static void menu_step(void) {
   }
   if (held >= 0)
     held_seen = held;
+  int an = hide.ver >= RTL_MENU_PSLOCK_VER ? rtlMenuInfo(17) : 0; /* Adrenaline's LiveArea requests held for the menu */
+  static int an_seen;
+  if (an > an_seen) {
+    static const char *const how[] = {"?", "let through (Go to LiveArea)", "dropped", "let through (no menu came)",
+                                      "dropped (the game is going)"};
+    int w = rtlMenuInfo(18);
+    log_line("PS menu: Adrenaline's LiveArea request held, then %s", how[w >= 1 && w <= 4 ? w : 0]);
+    an_seen = an;
+  }
   int showing = (c & RTL_MENU_SHOWING) != 0;
   if (showing != hide.m_showing) {
     hide.m_showing = showing;

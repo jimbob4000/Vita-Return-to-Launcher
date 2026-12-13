@@ -48,7 +48,7 @@
 #define APP_SETTLE_US (500 * 1000)
 #define PS_POLL_US    (20 * 1000)
 
-static tai_hook_ref_t ref;
+tai_hook_ref_t rtl_dref; /* the display hook (global: the trampoline below reads it) */
 static SceUID hook = -1;
 static SceUID ps_thread = -1;
 static volatile int stopping;
@@ -113,10 +113,12 @@ static void end(int why) {
 #include "menu.c"
 
 
-static int hook_fn(int head, int index, const SceDisplayFrameBuf *p, int sync) {
-  int mret;
-  if (menu_frame(head, index, p, sync, &mret))
-    return mret;
+/* Which frame goes on: p, another one, or NULL (the layer emptied). Called
+ * by the trampoline below, before the real function. */
+const SceDisplayFrameBuf *rtl_frame_pick(int head, int index, const SceDisplayFrameBuf *p) {
+  const SceDisplayFrameBuf *mp;
+  if (menu_frame(head, index, p, &mp))
+    return mp;
   if (on) {
     SceUID pid = ksceKernelGetProcessId();
     SceUInt64 t = now_us();
@@ -133,15 +135,48 @@ static int hook_fn(int head, int index, const SceDisplayFrameBuf *p, int sync) {
           end(RTL_HIDE_BY_APP); /* SceShell removed its own layer */
       } else {
         shell_shown = 1;
-        return TAI_CONTINUE(int, ref, head, index, NULL, sync);
+        return NULL;
       }
     }
   }
   if (index == SHELL_LAYER && ksceKernelGetProcessId() == shell_pid) {
     shell_shown = 0;
   }
-  return TAI_CONTINUE(int, ref, head, index, p, sync);
+  return p;
 }
+
+/* The hook on ksceDisplaySetFrameBufInternal is a trampoline: it saves
+ * r0-r3, asks rtl_frame_pick which frame goes on, puts that in r2 and jumps
+ * on to the real function with the stack untouched. A C hook passed on only
+ * four arguments, and something past them was lost: Adrenaline's settings
+ * at the top of the quick menu (held PS) stayed blank with the plugin
+ * loaded, from any game (1.14, found by a build without the hook). */
+int rtl_frame_tramp(void);
+__asm__(
+    "  .syntax unified\n"
+    "  .thumb\n"
+    "  .text\n"
+    "  .global rtl_frame_tramp\n"
+    "  .type rtl_frame_tramp, %function\n"
+    "  .thumb_func\n"
+    "rtl_frame_tramp:\n"
+    "  push {r0-r3, ip, lr}\n"       /* 24 bytes: the stack stays 8-byte aligned */
+    "  bl rtl_frame_pick\n"          /* r0-r2 are still head, index, the frame */
+    "  str r0, [sp, #8]\n"           /* the frame to pass on, as r2 */
+    "  pop {r0-r3, ip, lr}\n"
+    "  ldr ip, =rtl_dref\n"
+    "  ldr ip, [ip]\n"               /* cur = the hook record */
+    "  ldr ip, [ip]\n"               /* cur->next */
+    "  cmp ip, #0\n"
+    "  beq 1f\n"
+    "  ldr ip, [ip, #4]\n"           /* next->func */
+    "  bx ip\n"
+    "1:\n"
+    "  ldr ip, =rtl_dref\n"
+    "  ldr ip, [ip]\n"
+    "  ldr ip, [ip, #8]\n"           /* cur->old: the real function */
+    "  bx ip\n"
+    "  .ltorg\n");
 
 
 /* ---- Muting LiveArea's sounds while hiding (1.3).
@@ -380,7 +415,75 @@ __asm__(
     "  bx ip\n"
     "  .ltorg\n");
 
+/* Adrenaline's LiveArea request (see ig_adr_waiting in menu.c): 1 = on to
+ * the real function, 0 = dropped (0 returned). Runs in the game's thread. */
+tai_hook_ref_t rtl_lref_name2;
+static SceUID lhook_name2 = -1;
+int rtl_name2_c(void) {
+  SceUID me = ksceKernelGetProcessId();
+  SceUInt64 t0 = now_us();
+  /* only the game with our menu, at a PS press (Adrenaline's own "Go To
+   * LiveArea Screen" item goes through), and one call at a time */
+  if (!ig_pslock || !menu_pid || !menu_is_game(me) || on || t0 - ig_ps_seen_t > 300 * 1000 || ig_adr_waiting ||
+      (ig_state && ig_state != 2))
+    return 1;
+  ig_adr_ans = 0;
+  ig_adr_since = t0;
+  ig_adr_waiting = 1;
+  int r = 1;
+  for (;;) {
+    int a = ig_adr_ans;
+    if (a) {
+      r = a == 1;
+      break;
+    }
+    if (!menu_pid || !menu_is_game(me)) { /* the game is going */
+      r = 0;
+      break;
+    }
+    if (!ig_state && now_us() - t0 > 1000 * 1000) /* no menu came: LiveArea, as without it */
+      break;
+    ksceKernelDelayThread(10 * 1000);
+  }
+  ig_adr_last = r ? (ig_adr_ans == 1 ? 1 : 3) : (ig_adr_ans == 2 ? 2 : 4);
+  ig_adr_n++;
+  ig_adr_waiting = 0;
+  return r;
+}
+int rtl_name2_tramp(void);
+__asm__(
+    "  .syntax unified\n"
+    "  .thumb\n"
+    "  .text\n"
+    "  .global rtl_name2_tramp\n"
+    "  .type rtl_name2_tramp, %function\n"
+    "  .thumb_func\n"
+    "rtl_name2_tramp:\n"
+    "  push {r0-r3, ip, lr}\n"
+    "  bl rtl_name2_c\n"
+    "  cmp r0, #0\n"
+    "  pop {r0-r3, ip, lr}\n"       /* the flags stay */
+    "  bne 2f\n"
+    "  movs r0, #0\n"               /* dropped: as if done */
+    "  bx lr\n"
+    "2:\n"
+    "  ldr ip, =rtl_lref_name2\n"
+    "  ldr ip, [ip]\n"
+    "  ldr ip, [ip]\n"
+    "  cmp ip, #0\n"
+    "  beq 3f\n"
+    "  ldr ip, [ip, #4]\n"
+    "  bx ip\n"
+    "3:\n"
+    "  ldr ip, =rtl_lref_name2\n"
+    "  ldr ip, [ip]\n"
+    "  ldr ip, [ip, #8]\n"
+    "  bx ip\n"
+    "  .ltorg\n");
+
 static void launch_hooks_install(void) {
+  lhook_name2 = taiHookFunctionExportForKernel(KERNEL_PID, &rtl_lref_name2, "SceAppMgr", 0x8AF17416,
+                                               0xAEF06983 /* _sceAppMgrLaunchAppByName2 */, rtl_name2_tramp);
   lhook_uri = taiHookFunctionExportForKernel(KERNEL_PID, &rtl_lref_uri, "SceAppMgr", 0x8AF17416,
                                              0x37CE3984 /* _sceAppMgrLaunchAppByUri */, rtl_launch_tramp);
 }
@@ -513,10 +616,10 @@ static void uvc_hook_try(void) {
 int module_start(SceSize argc, const void *args) {
   (void)argc;
   (void)args;
-  hook = taiHookFunctionExportForKernel(KERNEL_PID, &ref, "SceDisplay",
+  hook = taiHookFunctionExportForKernel(KERNEL_PID, &rtl_dref, "SceDisplay",
                                         0x9FED47AC,  /* SceDisplayForDriver */
                                         0x16466675,  /* ksceDisplaySetFrameBufInternal */
-                                        hook_fn);
+                                        rtl_frame_tramp);
   if (hook >= 0) {
     mhook[0] = taiHookFunctionExportForKernel(KERNEL_PID, &mref[0], "SceAudio", 0x438BB957, 0x5BC341E4, m_open);
     mhook[1] = taiHookFunctionExportForKernel(KERNEL_PID, &mref[1], "SceAudio", 0x438BB957, 0x02DB3F5F, m_output);
@@ -551,7 +654,11 @@ int module_stop(SceSize argc, const void *args) {
       taiHookReleaseForKernel(mhook[i], mref[i]);
   if (lhook_uri >= 0)
     taiHookReleaseForKernel(lhook_uri, rtl_lref_uri);
+  if (lhook_name2 >= 0) {
+    ig_adr_ans = 2; /* a waiting call carries on (dropped) */
+    taiHookReleaseForKernel(lhook_name2, rtl_lref_name2);
+  }
   if (hook >= 0)
-    taiHookReleaseForKernel(hook, ref);
+    taiHookReleaseForKernel(hook, rtl_dref);
   return SCE_KERNEL_STOP_SUCCESS;
 }

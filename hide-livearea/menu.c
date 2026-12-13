@@ -168,7 +168,6 @@ static void tp_cb(int port, void *d) { /* in the touch driver: no waiting */
 static unsigned char *menu_work_base;     /* the working memory: in the screen's block, or a block of its own */
 static SceUID menu_work_uid = -1;         /* that block of its own, from the kernel's memory (1.11-dev33) */
 static uint32_t *menu_stage;              /* the off-screen area, NULL if the block has none */
-static volatile int mi_frame_err;         /* the display's answer to our half-size screen, if an error */
 static inline int menu_fb_w(void) { return menu_half == MENU_SIZE_HALF ? MENU_HW : menu_half ? MENU_MW : ML_W; }
 static inline int menu_fb_pitch(void) { return menu_half == MENU_SIZE_HALF ? MENU_HP : menu_half ? MENU_MP : ML_W; }
 static inline int menu_fb_h(void) { return menu_half == MENU_SIZE_HALF ? MENU_HH : menu_half ? MENU_MH : ML_H; }
@@ -245,7 +244,8 @@ static int menu_is_game(SceUID pid) {
 }
 
 /* From the display hook, every frame: 1 = handled (result in *ret). */
-static int menu_frame(int head, int index, const SceDisplayFrameBuf *p, int sync, int *ret) {
+/* 1: the frame SceShell asked for is replaced by *out (NULL empties its layer) */
+static int menu_frame(int head, int index, const SceDisplayFrameBuf *p, const SceDisplayFrameBuf **out) {
   SceUID pid = ksceKernelGetProcessId();
   if (index == APP_LAYER && p && pid != shell_pid) {
     app_base = p->base;
@@ -271,7 +271,7 @@ static int menu_frame(int head, int index, const SceDisplayFrameBuf *p, int sync
   if (menu_cover_until && index == SHELL_LAYER && p && pid == shell_pid) {
     if (now_us() < menu_cover_until) { /* LiveArea, while the menu is drawn: black instead */
       shell_shown = 1;
-      *ret = TAI_CONTINUE(int, ref, head, index, NULL, sync);
+      *out = NULL;
       return 1;
     }
     menu_cover_until = 0;
@@ -292,7 +292,7 @@ static int menu_frame(int head, int index, const SceDisplayFrameBuf *p, int sync
     shell_shown = 2;
     menu_layer_ours = 1;
     menu_layer_t = now_us();
-    *ret = TAI_CONTINUE(int, ref, head, index, &cf, sync);
+    *out = &cf;
     return 1;
   }
   if (!(menu_on || menu_linger || ig_cover) || index != SHELL_LAYER || !p || pid != shell_pid || !menu_ready || !menu_fb)
@@ -316,9 +316,7 @@ static int menu_frame(int head, int index, const SceDisplayFrameBuf *p, int sync
     menu_layer_ours = 1;
     menu_layer_t = now_us();
   }
-  *ret = TAI_CONTINUE(int, ref, head, index, fbp, sync);
-  if (*ret < 0 && menu_half)
-    mi_frame_err = *ret;
+  *out = fbp;
   return 1;
 }
 
@@ -599,7 +597,6 @@ static int menu_screens_get(void) {
     return 1;
   mi_fb_kind = 0;
   mi_err_fb = 0;
-  mi_frame_err = 0;
   /* 1.11-dev33: first the full-size screen alone (2040 KB in one piece),
    * with the working memory and the off-screen area in a block of the
    * kernel's own memory, not the one games share. Measured in FAKE-08:
@@ -699,7 +696,7 @@ static void menu_screens_tidy(void) {
   if (menu_layer_ours) {
     if (t - since < MENU_SCREENS_FREE_US + 100 * 1000)
       return;
-    TAI_CONTINUE(int, ref, menu_head, SHELL_LAYER, NULL, 1); /* LiveArea isn't drawing: empty its layer */
+    TAI_CONTINUE(int, rtl_dref, menu_head, SHELL_LAYER, NULL, 1); /* LiveArea isn't drawing: empty its layer */
     shell_shown = 0;
     menu_layer_ours = 0;
     menu_layer_t = now_us();
@@ -1230,7 +1227,41 @@ static volatile int ig_pslock;
 static int ig_direct;
 static SceUInt64 ig_unlock_t;
 static SceUInt64 ig_la_t; /* when LiveArea first drew after Go to LiveArea */
+static SceUInt64 ig_psl_down; /* PS went down, locked: the menu at a short release */
+/* Adrenaline (PSP and PS1 games) holds a PS lock of its own and, at a short
+ * press, asks for its LiveArea itself (_sceAppMgrLaunchAppByName2 on its own
+ * title, the same in TheOfficialFloW's, isage's and AdrBubbleBooter's
+ * builds). It raced our menu: LiveArea came over it now and then. The call
+ * now waits in rtl_name2_c until the menu is answered: Go to LiveArea lets it
+ * through (our own PS press would be blocked by Adrenaline's lock), Resume
+ * and Quit drop it. */
+static volatile int ig_adr_waiting; /* a call is waiting */
+static volatile int ig_adr_ans;     /* its answer: 0 none yet, 1 let it through, 2 drop it */
+static SceUInt64 ig_adr_since;
+static SceUInt64 ig_ps_seen_t;      /* PS last seen held */
+static volatile int ig_adr_n, ig_adr_last; /* for the plugin's log: calls held, the last one's answer */
+/* 1 if pid is an Adrenaline game (Sony's PSP emulator, ScePspemu, runs it).
+ * There our menu opens only at Adrenaline's own LiveArea request (PS Button
+ * Mode "LiveArea"): its other modes, its own menu and the quick menu's PS
+ * presses stay Adrenaline's. */
+static int ig_is_adr(SceUID pid) {
+  static SceUID last_pid;
+  static int last;
+  if (!pid)
+    return 0;
+  if (pid != last_pid) {
+    tai_module_info_t mi;
+    memset(&mi, 0, sizeof(mi));
+    mi.size = sizeof(mi);
+    last = taiGetModuleInfoForKernel(pid, "ScePspemu", &mi) >= 0;
+    last_pid = pid;
+  }
+  return last;
+}
 static void ig_end(void) {
+  if (ig_adr_waiting && !ig_adr_ans)
+    ig_adr_ans = 2;
+  ig_psl_down = 0;
   ig_direct = 0;
   ig_unlock_t = 0;
   ig_la_t = 0;
@@ -1327,6 +1358,7 @@ static void ig_menu_up(void) {
 static void ig_direct_start(void) {
   ig_lookup();
   SceUID pid = app_last_pid;
+  ig_psl_down = 0;
   ig_direct = 1;
   if (menu_pid && menu_is_game(pid) && now_us() - app_last_t <= 200 * 1000) {
     ig_pid = pid;
@@ -1448,6 +1480,8 @@ static int ig_step(int b, int rise, const SceCtrlData *pad) {
     gf_free();
     ig_t1 = now_us();
     if (c == RTL_MENU_QUIT) {
+      if (ig_adr_waiting && !ig_adr_ans)
+        ig_adr_ans = 2; /* Adrenaline's call dropped before it carries on */
       /* our pause ends first: a paused Adrenaline game (PS1, PSP) never
        * closed, and kept the Vita from powering off. The game stays muted
        * until it is gone. */
@@ -1478,6 +1512,16 @@ static int ig_step(int b, int rise, const SceCtrlData *pad) {
   if (ig_state == 6) { /* Go to LiveArea: once the keys are up, a PS press of our own */
     if (b & 0x0001FFFF)
       return 1;
+    if (ig_adr_waiting && !ig_adr_ans) { /* Adrenaline's own call opens LiveArea (once running again) */
+      ig_adr_ans = 1;
+      if (ig_resume && ig_pid)
+        ig_resume(ig_pid);
+      ig_pid = 0;
+      ig_skip_until = now_us() + 1500 * 1000;
+      ig_t1 = now_us();
+      ig_state = 7;
+      return 1;
+    }
     if (ig_direct && ig_pslock) { /* the plugin lets go of the PS lock first, else our press is blocked too */
       if (!ig_unlock_t) {
         ig_unlock_t = t;
@@ -1536,26 +1580,33 @@ static void menu_poll(void) {
   int rise = b & ~prev, fall = prev & ~b;
   prev = b;
   SceUInt64 t = now_us();
+  if (b & SCE_CTRL_PSBUTTON)
+    ig_ps_seen_t = t;
   if (ig_step(b, rise, &pad))
     return;
+
+  /* Adrenaline asked for its LiveArea at a PS press: our menu instead */
+  if (ig_adr_waiting && !ig_adr_ans && !ig_state && menu_pid && !on) {
+    ig_direct_start();
+    return;
+  }
 
   /* PS locked by the plugin (0x010E): SceShell ignores a short press, we
    * open the menu when it ends. Held 500 ms it's the quick menu (the lock
    * leaves that to SceShell): nothing from us. */
   if (ig_pslock && menu_pid && !on) {
-    static SceUInt64 psl_down;
     if ((rise & SCE_CTRL_PSBUTTON) && t >= ig_skip_until) {
-      psl_down = t;
+      ig_psl_down = t;
       return;
     }
-    if (psl_down) {
+    if (ig_psl_down) {
       if (!(b & SCE_CTRL_PSBUTTON)) {
-        int go = t - psl_down < 500 * 1000;
-        psl_down = 0;
-        if (go)
+        int go = t - ig_psl_down < 500 * 1000;
+        ig_psl_down = 0;
+        if (go && !ig_is_adr(menu_pid)) /* Adrenaline: at its own request (above) */
           ig_direct_start();
-      } else if (t - psl_down >= 500 * 1000) {
-        psl_down = 0; /* the quick menu */
+      } else if (t - ig_psl_down >= 500 * 1000) {
+        ig_psl_down = 0; /* the quick menu */
       }
       return;
     }
@@ -1584,7 +1635,9 @@ static void menu_poll(void) {
                   (menu_pid && !game_drew);
       ps_down = menu_pid && !on && front ? t : 0;
       if (ps_down || t < ig_skip_until) { /* the menu on the game's frame (not on our own press) */
-        int go = ps_down && t >= ig_skip_until && !ig_pslock; /* locked: SceShell ignored it, LiveArea won't come */
+        /* locked: SceShell ignored it, LiveArea won't come. Adrenaline: only
+         * at its own request (a cover raced its LiveArea, half drawn) */
+        int go = ps_down && t >= ig_skip_until && !ig_pslock && !ig_is_adr(menu_pid);
         ps_down = 0;
         if (go)
           ig_start();
@@ -1903,8 +1956,11 @@ int rtlMenuInfo(int k) {
     case 13: r = mi_err_fb; break;
     case 14: r = mi_fb_kind; break;
     case 15: r = menu_fb != NULL; break;
-    case 16: r = mi_frame_err; break;
-    default: break;
+    case 16: r = 0; break; /* was the display's answer to the half-size screen: the frame trampoline doesn't see it */
+    case 17: r = ig_adr_n; break;
+    case 18: r = ig_adr_last; break;
+    default:
+      break;
     }
   }
   EXIT_SYSCALL(state);
