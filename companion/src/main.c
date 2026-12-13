@@ -1037,8 +1037,8 @@ static void install_plugin(void) {
   if (k_wanted())
     snprintf(q, sizeof(q),
              "Install the plugin (%s)?\n\n"
-             "Copies return-to-launcher.suprx and its black-screen\n"
-             "kernel plugin, return-to-launcher-hide-livearea.skprx,\n"
+             "Copies return-to-launcher.suprx and its kernel plugin\n"
+             "(black screen, PS menu), return-to-launcher-hide-livearea.skprx,\n"
              "to ur0:tai, and adds one line for each (under *main and\n"
              "*KERNEL) in %s. A backup is saved first.\n\n"
              "Then restart the Vita. If it does not start properly,\n"
@@ -1086,17 +1086,17 @@ static void update_plugin(int at_start) {
     snprintf(q, sizeof(q), "Replace the installed plugin (%s) with\nthis app's older %s?\n%s", st.running,
              APP_VERSION, plugin_path);
   else if (st.file == 1 && add_k)
-    snprintf(q, sizeof(q), "Add the black-screen kernel plugin?\n\nCopies it to %s\nand adds its line under *KERNEL in %s\n"
+    snprintf(q, sizeof(q), "Add the kernel plugin (black screen, PS menu)?\n\nCopies it to %s\nand adds its line under *KERNEL in %s\n"
              "(a backup is saved first).", kplugin_path, tai_path);
   else if (st.file == 1)
-    snprintf(q, sizeof(q), "Update the black-screen kernel plugin?\n%s", kplugin_path);
+    snprintf(q, sizeof(q), "Update the kernel plugin (black screen, PS menu)?\n%s", kplugin_path);
   else
     snprintf(q, sizeof(q), "%sUpdate the plugin from %s to %s?\n%s",
              at_start ? "This app has a newer plugin.\n\n" : "", from, APP_VERSION, plugin_path);
   size_t l = strlen(q);
   if (add_k && st.file != 1)
     snprintf(q + l, sizeof(q) - l,
-             "\n\nAlso adds the black-screen kernel plugin\n(%s)\nand its line under *KERNEL in the tai config\n"
+             "\n\nAlso adds the kernel plugin for the black screen\nand the PS menu (%s)\nand its line under *KERNEL in the tai config\n"
              "(a backup is saved first).", kplugin_path);
   else if (!add_k)
     snprintf(q + l, sizeof(q) - l, "\n\nThe tai config is not changed.");
@@ -1218,7 +1218,7 @@ static void draw_main(void) {
     case M_INSTALL: label = "Install plugin"; break;
     case M_UPDATE:
       label = st.file == 0 ? "Copy plugin file" : st.newer ? "Replace plugin"
-            : st.file == 1 ? (st.k_in_config ? "Update black-screen plugin" : "Add black-screen plugin")
+            : st.file == 1 ? (st.k_in_config ? "Update kernel plugin" : "Add kernel plugin")
             : "Update plugin";
       if (st.file == 2 && st.running[0])
         snprintf(v, sizeof(v), "%s  >  %s", st.running, APP_VERSION);
@@ -1252,8 +1252,8 @@ static void draw_main(void) {
     snprintf(s, sizeof(s), "Installed and running (%s, newer than this app's)", st.running);
   } else if (st.in_config && st.file == 1 && update_due()) {
     dot = C_YELLOW;
-    snprintf(s, sizeof(s), st.k_in_config ? "The black-screen plugin needs updating"
-                                          : "The black-screen plugin is not installed");
+    snprintf(s, sizeof(s), st.k_in_config ? "The kernel plugin needs updating"
+                                          : "The kernel plugin (black screen, PS menu) is not installed");
   } else if (st.in_config && st.file == 2) {
     dot = C_YELLOW;
     snprintf(s, sizeof(s), "Update available: %s  >  %s", st.running[0] ? st.running : "older", APP_VERSION);
@@ -1278,7 +1278,7 @@ static void draw_main(void) {
   y += 32;
   if (st.k_elsewhere) {
     text(34, y, C_YELLOW, SMALL_S,
-         fit("The black-screen plugin is listed outside *KERNEL in the tai config.", SMALL_S, W - 60));
+         fit("The kernel plugin is listed outside *KERNEL in the tai config.", SMALL_S, W - 60));
     y += 28;
   }
   if (st.elsewhere) {

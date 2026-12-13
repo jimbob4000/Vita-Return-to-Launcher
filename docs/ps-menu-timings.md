@@ -1,6 +1,14 @@
-# PS menu timings (test builds dev44–dev55, December 2026)
+# PS menu timings
 
-Measured on a Vita with the test builds' probe log (removed since), in FAKE-08, Mario Kart (RetroArch) and Adrenaline (PS1). Times are from the PS press unless noted.
+## The usual way: PS locked (1.1.0)
+
+While a game your launcher started is in front, the plugin holds SceShell's PS-button lock, so SceShell ignores a short press. The kernel plugin opens the menu when PS is released (under 0.5 s held): it pauses the game, waits 20 ms for the frame it last handed over to be the one shown, and draws the menu on it (35 ms at 960 x 544; 47–52 ms at pitch 1024 or 480 x 272). So the menu shows about 60 ms after the release, with no cover and no LiveArea. Resume and PS again carry on at once; Quit takes about 0.6 s (the game is resumed before it is closed); Go to LiveArea lets go of the lock (under 1 s, usually much less), presses PS for you, and keeps the game paused until 0.6 s after LiveArea's first frame, so its zoom isn't stalled by the game drawing.
+
+In Adrenaline games the menu opens at Adrenaline's own request for LiveArea instead (made at the release), and Go to LiveArea lets that request through once the game carries on.
+
+## The fallback: the cover (test builds dev44–dev55, December 2026)
+
+Used where SceShell refuses the lock. Measured on a Vita with the test builds' probe log (removed since), in FAKE-08, Mario Kart (RetroArch) and Adrenaline (PS1). Times are from the PS press unless noted.
 
 | Step | Time |
 |---|---|

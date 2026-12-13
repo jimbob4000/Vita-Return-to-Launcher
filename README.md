@@ -20,7 +20,7 @@ You can also install the standalone plugin by hand and edit its settings file yo
 - Stay on LiveArea by interacting with it before the launcher reopens: hold the skip button (D-pad Up by default), or touch or press anything on LiveArea.
 - Autoboot a launcher app when the Vita starts up.
 - Black screen instead of LiveArea, with LiveArea's sounds and theme music muted, while a game starts from your launcher, and from closing the game until the launcher is back on screen.
-- A PS menu in games your launcher started: Resume game, Quit game or Go to LiveArea, over the game's picture.
+- A PS menu in games your launcher started: Resume game, Quit game or Go to LiveArea, straight away on the paused game's own picture.
 - A quiet start-up into your autoboot app: no LiveArea page or start-up sounds.
 - Skip the lock screen at start-up, or always.
 
@@ -30,9 +30,10 @@ Requires HENkaku/taiHEN. Tested on firmware 3.65.
 
 - **It isn't a LiveArea replacement.** The Vita's LiveArea and home screen work as normal; the plugin only opens your launcher again after a game you started from it closes.
 - **The launcher is restarted, not resumed.** Launchers close themselves to start a game, so there's nothing to go back to: the launcher starts again from the beginning, as if you'd opened it from its bubble. Anything it remembers, such as the last game you picked, depends on the launcher.
-- **The black screen** comes from a small kernel plugin, `return-to-launcher-hide-livearea.skprx`, which hides LiveArea's layer of the screen and mutes LiveArea's own sounds while it does, and nothing else: games, apps and music play as normal. Press **PS** to see LiveArea at any time. A touch during the black screen doesn't cancel the return when `return_delay_ms` is `0`, because the launcher is already opening; with a wait above 0, a touch or press during the wait still keeps you on LiveArea. Turn it off with **Hide LiveArea** in the app's settings, or `hide_livearea=0`.
-- **The PS menu** also comes from the kernel plugin, and only appears in games your launcher started; elsewhere PS works as normal. It also works while a game is still on its loading picture. A long PS press still opens the quick menu. Turn it off with **PS menu in games**, or `ps_menu=0`.
-- **The PS menu and memory:** the menu takes its screen only when you press PS, and gives it back once it closes, so games keep their memory. In games that leave little free (often emulators), it keeps full size where the screen alone fits (FAKE-08 does), otherwise it shows at a smaller size (three-quarter, or half if even that isn't free) and looks softer; if there's no room at all, PS shows LiveArea.
+- **The black screen and the PS menu** come from a small kernel plugin, `return-to-launcher-hide-livearea.skprx`, which hides LiveArea's layer of the screen and mutes LiveArea's own sounds while it does: games, apps and music play as normal. Press **PS** to see LiveArea at any time. A touch during the black screen doesn't cancel the return when `return_delay_ms` is `0`, because the launcher is already opening; with a wait above 0, a touch or press during the wait still keeps you on LiveArea. Turn it off with **Hide LiveArea** in the app's settings, or `hide_livearea=0`.
+- **The PS menu** only appears in games your launcher started; elsewhere PS works as normal. While such a game is in front, the plugin holds the system's own PS-button lock (the one video apps use, without the stop sign), so a short PS press opens the menu at once on the paused game's picture, with no LiveArea in between. PS again resumes, and holding PS still opens the quick menu. Go to LiveArea opens LiveArea with its usual sound; closing the game from there stays on LiveArea. After 30 s without input the game carries on. Turn it off with **PS menu in games**, or `ps_menu=0`.
+- **The PS menu takes no memory from the game:** it is drawn on the game's own picture, using the kernel plugin's memory only while it's open. Games showing a 480 x 272 picture (Adrenaline at times) get the menu at that size, a little softer. A game still on its loading picture, or one whose picture it can't draw on, gets LiveArea as before.
+- **Adrenaline games (PSP, PS1):** with Adrenaline's *PS Button Mode* set to LiveArea, the menu opens instead, and Go to LiveArea takes you there. In its *Menu* and *Standard* modes, PS stays Adrenaline's. Adrenaline's own menu and its settings in the quick menu work as normal.
 - **Video capture:** with [udcd_uvc](https://github.com/xerpi/vita-udcd-uvc), the capture shows the PS menu as the Vita does, and keeps its last picture during the black screen.
 - **Skipping the lock screen skips the passcode too.** It changes LiveArea in memory, only on firmware it knows (3.60–3.73), after checking the code it replaces. Remove TheFloW's NoLockScreen first: with both installed, NoLockScreen wins and this setting does nothing.
 - **Use one launcher plugin at a time.** Remove other plugins that reopen a launcher after a game, such as [vita-auto-launcher](https://github.com/rnikoopour/vita-auto-launcher), Pocket Shelf's return plugin or VitaDeck's vdreturn: two plugins opening a launcher at once can freeze LiveArea. Start-up-only plugins like AutoBoot are fine; Open at startup turns itself off while one is installed.
@@ -41,7 +42,7 @@ Requires HENkaku/taiHEN. Tested on firmware 3.65.
 ## Install with the app (recommended)
 
 1. Install `ReturnToLauncher-x.y.z.vpk` with VitaShell or any VPK installer.
-2. Open **Return to Launcher** and choose **Install plugin**. It copies the plugin to `ur0:tai/return-to-launcher.suprx` and the black-screen kernel plugin to `ur0:tai/return-to-launcher-hide-livearea.skprx`, and adds one line for each in your tai config: under `*main` and under `*KERNEL`. A backup, `config_rtl_backup.txt`, is saved next to the tai config first.
+2. Open **Return to Launcher** and choose **Install plugin**. It copies the plugin to `ur0:tai/return-to-launcher.suprx` and the kernel plugin (black screen and PS menu) to `ur0:tai/return-to-launcher-hide-livearea.skprx`, and adds one line for each in your tai config: under `*main` and under `*KERNEL`. A backup, `config_rtl_backup.txt`, is saved next to the tai config first.
 3. Choose your **Launchers**, and an app for **Open at startup** if you want one.
 4. Restart the Vita.
 
@@ -55,12 +56,12 @@ In the app's lists, Cross selects, Triangle resets to the default and Circle sav
    *main
    ur0:tai/return-to-launcher.suprx
    ```
-   For the black screen, also copy `return-to-launcher-hide-livearea.skprx` to `ur0:tai/` and add it under `*KERNEL` (anywhere in that section):
+   For the black screen and the PS menu, also copy `return-to-launcher-hide-livearea.skprx` to `ur0:tai/` and add it under `*KERNEL` (anywhere in that section):
    ```
    *KERNEL
    ur0:tai/return-to-launcher-hide-livearea.skprx
    ```
-   The plugin works without it; LiveArea then shows while games start and close.
+   The plugin works without it; LiveArea then shows while games start and close, and PS works as normal.
 3. Restart the Vita. About 20 s after start-up the plugin writes `ux0:data/ReturnToLauncher/config.txt` with the default settings and a short guide.
 4. Set `launchers=` to your launchers' title IDs, e.g. `launchers=RETROFLOW,HXLC00001`.
 
@@ -79,7 +80,7 @@ The app also works with a plugin installed by hand: it finds the lines under `*m
 | `input_cancels` | `1` | A touch or button press on LiveArea also keeps you there |
 | `return_delay_ms` | `1000` | Wait after you close a game before the launcher opens (0–30000) |
 | `hide_livearea` | `1` | Black screen instead of LiveArea while a game starts or closes, and a quiet start-up with autoboot (needs the kernel plugin) |
-| `ps_menu` | `1` | PS in a game your launcher started shows Resume / Quit / LiveArea (needs the kernel plugin) |
+| `ps_menu` | `1` | PS in a game your launcher started opens Resume / Quit / Go to LiveArea (needs the kernel plugin) |
 | `lockscreen` | `system` | `boot`: skip the lock screen at start-up; `never`: also on wake. Applies after a restart |
 
 More detail: [plugin/README.md](plugin/README.md).

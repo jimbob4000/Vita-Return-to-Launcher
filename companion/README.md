@@ -1,6 +1,6 @@
 # Return to Launcher (companion app, RTLCONFIG)
 
-A Vita app (title ID `RTLCONFIG`) to install, update and remove the ReturnToLauncher plugin and change its settings: launchers and autoboot picked from a list of installed apps, the skip button, touch cancelling and the wait.
+A Vita app (title ID `RTLCONFIG`) to install, update and remove the ReturnToLauncher plugin and its kernel plugin, and change their settings: launchers and autoboot picked from a list of installed apps, the skip button, touch cancelling, the wait, the black screen, the PS menu and the lock screen.
 
 ## Build and test
 
@@ -12,8 +12,8 @@ make -C test        # host tests: tai config edits, config.txt rewrite, param.sf
 ## What it changes on the Vita
 
 - `ux0:data/ReturnToLauncher/config.txt`: only the lines of the settings it shows; comments and other lines stay.
-- The tai config taiHEN uses (`ux0:tai/config.txt` if present, else `ur0:tai/config.txt`): only its own line, `ur0:tai/return-to-launcher.suprx`, added after the last plugin line of `*main` or removed. A backup (`config_rtl_backup.txt`) is written first; the file is refused if it looks unusual, and checked after writing.
-- `ur0:tai/return-to-launcher.suprx`: the plugin bundled in the VPK. If the plugin was installed by hand, the file its `*main` line points to instead.
+- The tai config taiHEN uses (`ux0:tai/config.txt` if present, else `ur0:tai/config.txt`): only its own lines, `ur0:tai/return-to-launcher.suprx` added after the last plugin line of `*main`, and `ur0:tai/return-to-launcher-hide-livearea.skprx` under `*KERNEL` (when the black screen or the PS menu is on), or removed. A backup (`config_rtl_backup.txt`) is written first; the file is refused if it looks unusual, and checked after writing.
+- `ur0:tai/return-to-launcher.suprx` and `ur0:tai/return-to-launcher-hide-livearea.skprx`: the plugins bundled in the VPK. If they were installed by hand, the files their lines point to instead.
 
 ## Version and updates
 
