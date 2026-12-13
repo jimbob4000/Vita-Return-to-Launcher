@@ -844,15 +844,25 @@ static void menu_art(const char *id) { (void)id; rtlMenuLayer(RTL_MENU_LAYER_BUI
 #define PSL_TYPE 0x800
 static struct {
   int (*lock)(int), (*unlock)(int);
-  int ready, locked, la_hold, events, fails;
+  int ready, locked, la_hold, fails;
   SceUID pid, fail_pid;
+  /* from SceShell's own thread (the event handler): counted there, logged by
+   * the worker, so two lines are never written at once */
+  volatile int presses, odd, odd_mode, odd_type, odd_result;
+  int presses_logged, odd_logged;
 } psl;
 
 #ifndef RTL_HOST_TEST
 static void psl_event(int result, int mode, int type, void *ud) {
   (void)ud;
-  if (psl.events++ < 40) /* 21: a PS press while locked */
-    log_line("PS lock: event mode %d type 0x%X result 0x%08X", mode, type, (unsigned)result);
+  if (mode == 21) { /* a PS press while locked */
+    psl.presses++;
+  } else if (mode != 1 && mode != 2) { /* 1, 2: our own lock and unlock, logged already */
+    psl.odd_mode = mode;
+    psl.odd_type = type;
+    psl.odd_result = result;
+    psl.odd++;
+  }
 }
 
 static void psl_init(void) {
@@ -887,6 +897,15 @@ static void psl_release(const char *why) {
 static void psl_step(const Front *f) {
   if (!psl.ready || hide.ver < RTL_MENU_PSLOCK_VER)
     return;
+  int pr = psl.presses, od = psl.odd;
+  if (pr != psl.presses_logged) {
+    log_line("PS lock: PS pressed%s", pr - psl.presses_logged > 1 ? " (more than once)" : "");
+    psl.presses_logged = pr;
+  }
+  if (od != psl.odd_logged) {
+    log_line("PS lock: event mode %d type 0x%X result 0x%08X", psl.odd_mode, psl.odd_type, (unsigned)psl.odd_result);
+    psl.odd_logged = od;
+  }
   int in_front = st.state == ARMED && st.trk_pid && f->pid == st.trk_pid;
   if (psl.la_hold && !in_front)
     psl.la_hold = 0; /* left the front once: the next time in, locked again */
