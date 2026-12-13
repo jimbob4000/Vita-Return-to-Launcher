@@ -42,7 +42,7 @@
 
 #include "hide_livearea.h"
 
-#define VERSION_BCD   0x010D
+#define VERSION_BCD   0x010E
 #define SHELL_LAYER   1
 #define APP_LAYER     0
 #define APP_SETTLE_US (500 * 1000)

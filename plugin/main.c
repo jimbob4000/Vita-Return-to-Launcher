@@ -835,6 +835,84 @@ static void on_close_request(int kind, int arg) {
 static void menu_art(const char *id) { (void)id; rtlMenuLayer(RTL_MENU_LAYER_BUILTIN, 0, 0, NULL); }
 #endif
 
+/* 1.1.0 (kernel 0x010E): SceShell's own PS-button lock, the one video apps
+ * use (sceShellUtilLock, type 0x800: no stop sign), held while the tracked
+ * game is in front. SceShell then ignores a short PS press and the kernel
+ * opens the menu straight on the game's frame; holding PS is still the quick
+ * menu (a lock of its own). Let go when the game leaves the front, and for
+ * Go to LiveArea until the game has left the front once. */
+#define PSL_TYPE 0x800
+static struct {
+  int (*lock)(int), (*unlock)(int);
+  int ready, locked, la_hold, events, fails;
+  SceUID pid, fail_pid;
+} psl;
+
+#ifndef RTL_HOST_TEST
+static void psl_event(int result, int mode, int type, void *ud) {
+  (void)ud;
+  if (psl.events++ < 40) /* 21: a PS press while locked */
+    log_line("PS lock: event mode %d type 0x%X result 0x%08X", mode, type, (unsigned)result);
+}
+
+static void psl_init(void) {
+  uintptr_t fi = 0, fl = 0, fu = 0, fr = 0;
+  const unsigned lib = 0xD2B1C8AE; /* SceShellSvc: SceShellUtil */
+  int r = taiGetModuleExportFunc("SceShellSvc", lib, 0xA9537233, &fl);
+  taiGetModuleExportFunc("SceShellSvc", lib, 0x21A6CF54, &fu);
+  taiGetModuleExportFunc("SceShellSvc", lib, 0xE8AD11EC, &fi);
+  taiGetModuleExportFunc("SceShellSvc", lib, 0x7B5EDFE7, &fr);
+  if (r < 0 || !fl || !fu) {
+    log_line("PS lock: not available (0x%08X): PS shows LiveArea first", (unsigned)r);
+    return;
+  }
+  psl.lock = (int (*)(int))fl;
+  psl.unlock = (int (*)(int))fu;
+  int ri = fi ? ((int (*)(int))fi)(0) : -1; /* 0x80101802 on hardware: SceShell's are set up already */
+  int rr = fr ? ((int (*)(void *, void *))fr)((void *)psl_event, NULL) : -1;
+  psl.ready = 1;
+  log_line("PS lock: ready (init 0x%08X, events 0x%08X)", (unsigned)ri, (unsigned)rr);
+}
+#endif
+
+static void psl_release(const char *why) {
+  if (!psl.locked)
+    return;
+  int r = psl.unlock ? psl.unlock(PSL_TYPE) : -1;
+  rtlMenuPsLock(0);
+  psl.locked = 0;
+  log_line("PS lock: off (%s) -> 0x%08X", why, (unsigned)r);
+}
+
+static void psl_step(const Front *f) {
+  if (!psl.ready || hide.ver < RTL_MENU_PSLOCK_VER)
+    return;
+  int in_front = st.state == ARMED && st.trk_pid && f->pid == st.trk_pid;
+  if (psl.la_hold && !in_front)
+    psl.la_hold = 0; /* left the front once: the next time in, locked again */
+  int want = cfg.enabled && cfg.ps_menu && in_front && !psl.la_hold;
+  if (st.trk_pid != psl.fail_pid) {
+    psl.fail_pid = st.trk_pid;
+    psl.fails = 0;
+  }
+  if (want && (!psl.locked || psl.pid != st.trk_pid)) {
+    if (psl.fails >= 3)
+      return; /* refused 3 times for this game: PS shows LiveArea first */
+    int r = psl.lock(PSL_TYPE);
+    if (r < 0) {
+      log_line("PS lock: refused 0x%08X", (unsigned)r);
+      psl.fails++;
+      return;
+    }
+    psl.locked = 1;
+    psl.pid = st.trk_pid;
+    rtlMenuPsLock(1);
+    log_line("PS lock: on for %s", st.trk.id);
+  } else if (!want && psl.locked) {
+    psl_release(!in_front ? "game not in front" : psl.la_hold ? "Go to LiveArea" : "menu off");
+  }
+}
+
 /* 1.5+: the PS menu (hide-livearea/menu.c). Armed while a game the launcher
  * started is tracked: a short PS press in it shows our menu instead of
  * LiveArea. The kernel plugin shows it and reads the keys; this carries out
@@ -926,6 +1004,10 @@ static void menu_step(void) {
       int r = st.trk_appid ? sceAppMgrDestroyAppByAppId(st.trk_appid) : sceAppMgrDestroyAppByName(st.trk.id);
       log_line("PS menu: quit %s (app id 0x%X) -> 0x%08X", st.trk.id, (unsigned)st.trk_appid, (unsigned)r);
     }
+    break;
+  case RTL_MENU_UNLOCK: /* Go to LiveArea from the PS-lock menu: let go, the kernel then presses PS */
+    psl.la_hold = 1;
+    psl_release("Go to LiveArea");
     break;
   case RTL_MENU_LIVEAREA:
     /* you chose LiveArea: closing the game from there stays on LiveArea */
@@ -1305,6 +1387,8 @@ static int worker(SceSize args, void *argp) {
 #ifndef RTL_HOST_TEST
   if (hide.ver)
     close_hooks_install();
+  if (hide.ver >= RTL_MENU_PSLOCK_VER)
+    psl_init();
 #endif
 
   sceClibMemset(&st, 0, sizeof(st));
@@ -1337,6 +1421,7 @@ static int worker(SceSize args, void *argp) {
     } else {
       step(t, &f, &inp);
     }
+    psl_step(&f);
     if (hide.ver >= RTL_MENU_WAIT_VER)
       rtlMenuWait(POLL_US); /* woken at once when a PS menu choice waits */
     else
@@ -1379,6 +1464,7 @@ int module_stop(SceSize argc, const void *args) {
     sceKernelWaitThreadEnd(g_thread, NULL, &timeout);
     sceKernelDeleteThread(g_thread);
   }
+  psl_release("plugin stopping");
 #ifndef RTL_HOST_TEST
   close_hooks_release();
   ls_release();

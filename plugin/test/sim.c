@@ -241,6 +241,11 @@ int rtlMenuInfo(int k) {
   if (!hide_installed || hide_kver < 0x0108) { hide_bad_calls++; return -1; }
   return 0;
 }
+int rtlMenuPsLock(int on) {
+  (void)on;
+  if (!hide_installed || hide_kver < 0x010E) { hide_bad_calls++; return -1; }
+  return 0;
+}
 int rtlMenuWait(unsigned int us) {
   if (!hide_installed || hide_kver < 0x010D) { hide_bad_calls++; return -1; }
   sceKernelDelayThread(us);

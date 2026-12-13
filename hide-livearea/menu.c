@@ -1217,11 +1217,20 @@ static int gf_open(char *base, int pitch) {
 }
 
 /* The press, step by step (ig_state): 1 waiting for LiveArea, 4 waiting for
- * the game, 2 the menu, 3 Resume, 5 Quit, 6/7 Go to LiveArea. */
+ * the game, 2 the menu, 3 Resume, 5 Quit, 6/7 Go to LiveArea. With the PS
+ * lock (ig_direct_start) a press goes straight to 2. */
 static volatile SceUInt64 ig_skip_until; /* our own PS press (Go to LiveArea): not a menu press */
 static int ig_state;
 static SceUInt64 ig_t, ig_t1, ig_treq;
+/* 0x010E: the plugin holds SceShell's PS lock for the armed game: a short
+ * PS press opens the menu straight on the game's frame (ig_direct), with
+ * no cover and no LiveArea */
+static volatile int ig_pslock;
+static int ig_direct;
+static SceUInt64 ig_unlock_t;
 static void ig_end(void) {
+  ig_direct = 0;
+  ig_unlock_t = 0;
   gf_free();
   ig_mute_pid = 0;
   ig_cover = 0;
@@ -1293,6 +1302,46 @@ static void ig_start(void) {
   ig_t = now_us();
   ig_pid = pid;
 }
+/* the menu is on the paused game's frame: input from now on */
+static void ig_menu_up(void) {
+  /* touch: the driver's own samples (every other read is filtered by
+   * the panel's owner, the paused game); sampling on if it was off */
+  if (tp_get) {
+    SceUInt32 sm = 1;
+    if (tp_get(0, &sm) >= 0 && sm == 0 && tp_set)
+      tp_set(0, 1);
+  }
+  if (tp_cb_set && !tp_cb_ok)
+    tp_cb_ok = tp_cb_set((void *)tp_cb) >= 0; /* stays until restart: it only reads */
+  ig_state = 2;
+  ig_t1 = now_us();
+  menu_active_t = ig_t1;
+  menu_touch(0);
+}
+/* PS locked (0x010E): at a short press, pause the game and draw the menu on
+ * the frame it shows now. No game frame to draw on (still loading, or a size
+ * we can't draw): LiveArea, as without the menu. */
+static void ig_direct_start(void) {
+  ig_lookup();
+  SceUID pid = app_last_pid;
+  ig_direct = 1;
+  if (menu_pid && menu_is_game(pid) && now_us() - app_last_t <= 200 * 1000) {
+    ig_pid = pid;
+    ig_mute_pid = pid;
+    gf_bg = -1;
+    int rs = ig_suspend ? ig_suspend(pid, 0x1C) : -1;
+    ksceKernelDelayThread(20 * 1000); /* its last frame handed over is the one shown */
+    if (rs >= 0 && gf_open((char *)app_base, app_pitch) >= 0) {
+      ig_menu_up();
+      return;
+    }
+    gf_free();
+    if (rs >= 0 && ig_resume)
+      ig_resume(pid);
+  }
+  ig_pid = 0; /* nothing paused */
+  ig_state = 6;
+}
 /* every poll while a press is under way: 1 = handled */
 static int ig_step(int b, int rise, const SceCtrlData *pad) {
   SceUInt64 t = now_us();
@@ -1336,19 +1385,7 @@ static int ig_step(int b, int rise, const SceCtrlData *pad) {
         ig_end();
         return 1;
       }
-      /* touch: the driver's own samples (every other read is filtered by
-       * the panel's owner, the paused game); sampling on if it was off */
-      if (tp_get) {
-        SceUInt32 sm = 1;
-        if (tp_get(0, &sm) >= 0 && sm == 0 && tp_set)
-          tp_set(0, 1);
-      }
-      if (tp_cb_set && !tp_cb_ok)
-        tp_cb_ok = tp_cb_set((void *)tp_cb) >= 0; /* stays until restart: it only reads */
-      ig_state = 2;
-      ig_t1 = now_us();
-      menu_active_t = ig_t1;
-      menu_touch(0);
+      ig_menu_up();
       return 1;
     }
     if (t - ig_treq > 6 * 1000000ull)
@@ -1394,6 +1431,8 @@ static int ig_step(int b, int rise, const SceCtrlData *pad) {
         menu_choose(RTL_MENU_RESUME);
       else if (rise & SCE_CTRL_TRIANGLE)
         menu_choose(RTL_MENU_QUIT);
+      else if (ig_direct && (rise & SCE_CTRL_PSBUTTON)) /* PS again: back to the game */
+        menu_choose(RTL_MENU_RESUME);
       if (!gf_choice)
         menu_touch(1);
     }
@@ -1436,6 +1475,17 @@ static int ig_step(int b, int rise, const SceCtrlData *pad) {
   if (ig_state == 6) { /* Go to LiveArea: once the keys are up, a PS press of our own */
     if (b & 0x0001FFFF)
       return 1;
+    if (ig_direct && ig_pslock) { /* the plugin lets go of the PS lock first, else our press is blocked too */
+      if (!ig_unlock_t) {
+        ig_unlock_t = t;
+        menu_choice = RTL_MENU_UNLOCK;
+        if (menu_evf >= 0)
+          ksceKernelSetEventFlag(menu_evf, 1);
+      }
+      if (t - ig_unlock_t < 1000 * 1000)
+        return 1;
+    }
+    ig_unlock_t = 0;
     ig_skip_until = now_us() + 1500 * 1000;
     int re = ig_emul ? ig_emul(0, 0, 0, SCE_CTRL_PSBUTTON, 10) : -1;
     ig_t1 = now_us();
@@ -1450,7 +1500,7 @@ static int ig_step(int b, int rise, const SceCtrlData *pad) {
         if (menu_evf >= 0)
           ksceKernelSetEventFlag(menu_evf, 1);
       }
-      if (ig_resume)
+      if (ig_resume && ig_pid)
         ig_resume(ig_pid);
       ig_end();
     }
@@ -1482,6 +1532,28 @@ static void menu_poll(void) {
   if (ig_step(b, rise, &pad))
     return;
 
+  /* PS locked by the plugin (0x010E): SceShell ignores a short press, we
+   * open the menu when it ends. Held 500 ms it's the quick menu (the lock
+   * leaves that to SceShell): nothing from us. */
+  if (ig_pslock && menu_pid && !on) {
+    static SceUInt64 psl_down;
+    if ((rise & SCE_CTRL_PSBUTTON) && t >= ig_skip_until) {
+      psl_down = t;
+      return;
+    }
+    if (psl_down) {
+      if (!(b & SCE_CTRL_PSBUTTON)) {
+        int go = t - psl_down < 500 * 1000;
+        psl_down = 0;
+        if (go)
+          ig_direct_start();
+      } else if (t - psl_down >= 500 * 1000) {
+        psl_down = 0; /* the quick menu */
+      }
+      return;
+    }
+  }
+
   if (menu_hold_until && (!(b & 0x0001FFFF) || t >= menu_hold_until))
     menu_hold_until = 0; /* every key is up: LiveArea may read them again */
 
@@ -1505,7 +1577,7 @@ static void menu_poll(void) {
                   (menu_pid && !game_drew);
       ps_down = menu_pid && !on && front ? t : 0;
       if (ps_down || t < ig_skip_until) { /* the menu on the game's frame (not on our own press) */
-        int go = ps_down && t >= ig_skip_until;
+        int go = ps_down && t >= ig_skip_until && !ig_pslock; /* locked: SceShell ignored it, LiveArea won't come */
         ps_down = 0;
         if (go)
           ig_start();
@@ -1761,6 +1833,19 @@ int rtlMenuPoll(void) {
     r = menu_choice | (menu_on ? RTL_MENU_SHOWING : 0) | ((menu_bg & 0xF) << 16) |
         ((((unsigned)app_fmt >> 24) & 0xFF) << 20);
     menu_choice = 0;
+  }
+  EXIT_SYSCALL(state);
+  return r;
+}
+
+/* 0x010E: 1 while the plugin holds SceShell's PS lock for the armed game */
+int rtlMenuPsLock(int lk) {
+  uint32_t state;
+  ENTER_SYSCALL(state);
+  int r = -1;
+  if (shell_pid && ksceKernelGetProcessId() == shell_pid) {
+    ig_pslock = lk ? 1 : 0;
+    r = 0;
   }
   EXIT_SYSCALL(state);
   return r;

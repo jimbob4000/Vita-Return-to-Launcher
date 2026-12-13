@@ -21,6 +21,14 @@ int rtlHideLaunched(void);
  * (0x010C was a test build only). */
 #define RTL_MENU_WAIT_VER 0x010D
 int rtlMenuWait(unsigned int us);
+/* 0x010E: the plugin holds SceShell's PS-button lock (sceShellUtilLock) while
+ * the tracked game is in front: rtlMenuPsLock(1) when it has it, (0) when it
+ * let go. With it a short PS press opens the menu straight on the game's
+ * frame, no LiveArea; a long press is still the quick menu. Go to LiveArea
+ * answers RTL_MENU_UNLOCK first: let go, then call rtlMenuPsLock(0). */
+#define RTL_MENU_PSLOCK_VER 0x010E
+int rtlMenuPsLock(int on);
+#define RTL_MENU_UNLOCK 4
 /* 0x010A: screen readers (ksceDisplayGetProcFrameBufInternal, e.g. udcd_uvc)
  * get what SceShell's layer really shows: black while hidden, the PS menu. */
 
