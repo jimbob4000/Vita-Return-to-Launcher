@@ -26,6 +26,10 @@ You can also install the standalone plugin by hand and edit its settings file yo
 
 Requires HENkaku/taiHEN. Tested on firmware 3.65.
 
+<p>
+  <img src="docs/screenshots/ps_menu.jpg" width="49%" alt="The PS menu in a game">
+</p>
+
 ## Need to know
 
 - **It isn't a LiveArea replacement.** The Vita's LiveArea and home screen work as normal; the plugin only opens your launcher again after a game you started from it closes.
