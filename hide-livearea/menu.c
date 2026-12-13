@@ -1219,6 +1219,7 @@ static int gf_open(char *base, int pitch) {
 /* The press, step by step (ig_state): 1 waiting for LiveArea, 4 waiting for
  * the game, 2 the menu, 3 Resume, 5 Quit, 6/7 Go to LiveArea. With the PS
  * lock (ig_direct_start) a press goes straight to 2. */
+#define IG_ZOOM_US (600 * 1000) /* LiveArea's opening zoom, with a margin */
 static volatile SceUInt64 ig_skip_until; /* our own PS press (Go to LiveArea): not a menu press */
 static int ig_state;
 static SceUInt64 ig_t, ig_t1, ig_treq;
@@ -1228,9 +1229,11 @@ static SceUInt64 ig_t, ig_t1, ig_treq;
 static volatile int ig_pslock;
 static int ig_direct;
 static SceUInt64 ig_unlock_t;
+static SceUInt64 ig_la_t; /* when LiveArea first drew after Go to LiveArea */
 static void ig_end(void) {
   ig_direct = 0;
   ig_unlock_t = 0;
+  ig_la_t = 0;
   gf_free();
   ig_mute_pid = 0;
   ig_cover = 0;
@@ -1493,13 +1496,17 @@ static int ig_step(int b, int rise, const SceCtrlData *pad) {
     return 1;
   }
   if (ig_state == 7) { /* waiting for LiveArea */
-    if (shell_drew_t > ig_t1 || t - ig_t1 > 2 * 1000000ull) {
-      if (shell_drew_t > ig_t1) { /* told now, not at the choice: the game was still in front then, and the
-                                   * plugin took that as "back in from LiveArea", so closing it opened the launcher */
-        menu_choice = RTL_MENU_LIVEAREA;
-        if (menu_evf >= 0)
-          ksceKernelSetEventFlag(menu_evf, 1);
-      }
+    if (!ig_la_t && shell_drew_t > ig_t1) {
+      ig_la_t = t; /* told now, not at the choice: the game was still in front then, and the
+                 * plugin took that as "back in from LiveArea", so closing it opened the launcher */
+      menu_choice = RTL_MENU_LIVEAREA;
+      if (menu_evf >= 0)
+        ksceKernelSetEventFlag(menu_evf, 1);
+    }
+    /* our pause ends once LiveArea's opening zoom is over (about 0.3 s): ended
+     * at its first frame, the game ran and redrew during the zoom, which then
+     * stalled and showed black patches (video, 1.14-dev2) */
+    if ((ig_la_t && t - ig_la_t >= IG_ZOOM_US) || (!ig_la_t && t - ig_t1 > 2 * 1000000ull)) {
       if (ig_resume && ig_pid)
         ig_resume(ig_pid);
       ig_end();
