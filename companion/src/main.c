@@ -7,18 +7,23 @@
  *    removed (taicfg.c); refused if it looks unusual.
  * Test mode: if ux0:data/ReturnToLauncher/companion_test exists, the tai
  * config and the plugin file are those in ux0:data/ReturnToLauncher/taitest/. */
+#include <psp2/apputil.h>
 #include <psp2/ctrl.h>
 #include <psp2/io/dirent.h>
 #include <psp2/io/fcntl.h>
 #include <psp2/io/stat.h>
 #include <psp2/kernel/processmgr.h>
+#include <psp2/pgf.h>
 #include <psp2/power.h>
+#include <psp2/pvf.h>
+#include <psp2/system_param.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <vita2d.h>
 
 #include "applist.h"
+#include "lang.h"
 #include "settings.h"
 #include "taicfg.h"
 #include "version.h"
@@ -67,18 +72,168 @@
 #define LIST_Y    62
 #define ROWS      ((H - LIST_Y - FOOTER_H) / ROW_H)
 #define BASE      27     /* text baseline within a row */
-/* The system font is a bitmap font: drawn at its own size (1.0) it is
- * sharp; any other scale blurs it. */
+/* Fonts. The app's old font (the Vita's default ScePgf font, as before
+ * 1.1.0) for a language whose every letter it has; otherwise the Vita's
+ * ScePvf fonts, as the PS menu uses: Latin (with Cyrillic and the
+ * accented letters), Korean, Chinese and Japanese, each character from
+ * the first that has it. Drawn at their own size (1.0). */
 #define TEXT_S    1.0f
 #define SMALL_S   1.0f
 
-static vita2d_pgf *font;
+static vita2d_pgf *pgf;
+static vita2d_pvf *font;
+static int pgf_missing = -1; /* letters of the language the old font lacks; -1 not checked */
+
+/* A second ScePgf library, only to ask whether the old font has a letter:
+ * a missing one is drawn as the "alt" character, so its metrics change
+ * when the alt character does. */
+static void *pgf_alloc(void *u, unsigned int n) { (void)u; return malloc(n); }
+static void pgf_free(void *u, void *p) { (void)u; free(p); }
+
+static int utf8_next(const char **ps) {
+  const unsigned char *p = (const unsigned char *)*ps;
+  int c = *p++, n = c < 0x80 ? 0 : c < 0xE0 ? 1 : c < 0xF0 ? 2 : 3;
+  if (n)
+    c &= 0x3F >> n;
+  for (int i = 0; i < n && (*p & 0xC0) == 0x80; i++)
+    c = (c << 6) | (*p++ & 0x3F);
+  *ps = (const char *)p;
+  return c;
+}
+
+/* how many different letters of the language set the old font lacks */
+static int pgf_lacks(void) {
+  SceFontNewLibParams prm = {NULL, 1, NULL, pgf_alloc, pgf_free, NULL, NULL, NULL, NULL, NULL, NULL};
+  unsigned int e = 0;
+  SceFontLibHandle lib = sceFontNewLib(&prm, &e);
+  if (e || !lib)
+    return 9999;
+  SceFontStyle st;
+  memset(&st, 0, sizeof(st));
+  st.fontH = st.fontV = 10;
+  st.fontLanguage = SCE_FONT_LANGUAGE_DEFAULT;
+  int idx = sceFontFindOptimumFont(lib, &st, &e);
+  SceFontHandle f = e ? NULL : sceFontOpen(lib, idx, 0, &e);
+  if (e || !f) {
+    sceFontDoneLib(lib);
+    return 9999;
+  }
+  static int seen[256];
+  int nseen = 0, lack = 0;
+  for (int id = 0; id < S_COUNT; id++) {
+    const char *t = tr(id);
+    while (*t) {
+      int c = utf8_next(&t);
+      if (c < 0x80) /* ASCII: the old font always had it */
+        continue;
+      int dup = 0;
+      for (int i = 0; i < nseen && !dup; i++)
+        dup = seen[i] == c;
+      if (dup)
+        continue;
+      if (nseen < 256)
+        seen[nseen++] = c;
+      if (c >= 0x0370 && c < 0x0530) { /* Greek, Cyrillic: the old font has them only */
+        lack++;                        /* as wide Japanese-style letters */
+        continue;
+      }
+      SceFontCharInfo a, b;
+      memset(&a, 0, sizeof(a));
+      memset(&b, 0, sizeof(b));
+      sceFontSetAltCharacterCode(lib, 'W');
+      sceFontFlush(f);
+      int ra = sceFontGetCharInfo(f, (unsigned)c, &a);
+      sceFontSetAltCharacterCode(lib, '.');
+      sceFontFlush(f);
+      int rb = sceFontGetCharInfo(f, (unsigned)c, &b);
+      if (ra < 0 || rb < 0 || memcmp(&a, &b, sizeof(a)) != 0)
+        lack++;
+    }
+  }
+  sceFontClose(f);
+  sceFontDoneLib(lib);
+  return lack;
+}
+
+/* A ScePvf library, only to ask which ScePvf font has a character. */
+static ScePvfLibId chk_lib;
+static ScePvfFontId chk_font[4]; /* Latin, Korean, Chinese, Japanese */
+static void *chk_alloc(void *u, ScePvfU32 n) { (void)u; return malloc(n); }
+static void *chk_realloc(void *u, void *p, ScePvfU32 n) { (void)u; return realloc(p, n); }
+static void chk_free(void *u, void *p) { (void)u; free(p); }
+static int chk_has(int k, unsigned int c) { return chk_font[k] && scePvfIsElement(chk_font[k], c); }
+static int in_latin(unsigned int c) { return c < 0x80 || chk_has(0, c); }
+static int in_korean(unsigned int c) { return c >= 0x1100 && chk_has(1, c); }
+static int in_chinese(unsigned int c) { return c >= 0x2E80 && chk_has(2, c); }
+static int in_japanese(unsigned int c) { return c >= 0x2E80 && chk_has(3, c); }
+
+static void pvf_load(void) {
+  static const ScePvfLanguageCode codes[4] = {SCE_PVF_LANGUAGE_LATIN, SCE_PVF_LANGUAGE_K, SCE_PVF_LANGUAGE_C,
+                                              SCE_PVF_LANGUAGE_J};
+  ScePvfError e = 0;
+  ScePvfInitRec r = {NULL, 4, NULL, NULL, chk_alloc, chk_realloc, chk_free};
+  if (!chk_lib)
+    chk_lib = scePvfNewLib(&r, &e);
+  for (int k = 0; k < 4 && chk_lib && !e && !chk_font[k]; k++) {
+    ScePvfFontStyleInfo st;
+    memset(&st, 0, sizeof(st));
+    st.languageCode = codes[k];
+    ScePvfError fe = 0;
+    ScePvfFontIndex i = scePvfFindOptimumFont(chk_lib, &st, &fe);
+    chk_font[k] = fe ? NULL : scePvfOpen(chk_lib, i, 0, &fe);
+    if (fe)
+      chk_font[k] = NULL;
+  }
+  /* the system language's own font first (kanji, hanzi and hanja differ),
+   * as the PS menu does; the last takes what the others lack */
+  int lg = lang_get();
+  vita2d_system_pvf_config c[4] = {
+      {SCE_PVF_LANGUAGE_LATIN, in_latin},
+      {SCE_PVF_LANGUAGE_J, in_japanese},
+      {SCE_PVF_LANGUAGE_K, in_korean},
+      {SCE_PVF_LANGUAGE_C, NULL},
+  };
+  if (lg == 9) { /* Korean */
+    c[1] = (vita2d_system_pvf_config){SCE_PVF_LANGUAGE_K, in_korean};
+    c[2] = (vita2d_system_pvf_config){SCE_PVF_LANGUAGE_J, in_japanese};
+  } else if (lg == 10 || lg == 11) { /* Chinese */
+    c[1] = (vita2d_system_pvf_config){SCE_PVF_LANGUAGE_C, in_chinese};
+    c[3] = (vita2d_system_pvf_config){SCE_PVF_LANGUAGE_K, NULL};
+  }
+  font = vita2d_load_system_pvf(4, c);
+  if (!font)
+    font = vita2d_load_default_pvf();
+}
+
+/* the old font if it has every letter of the language set, else ScePvf */
+static void fonts_load(void) {
+  pgf_missing = pgf_lacks();
+  if (pgf_missing == 0) {
+    if (!pgf)
+      pgf = vita2d_load_default_pgf();
+    if (pgf)
+      return;
+  }
+  pvf_load();
+}
+
+static void fonts_free(void) {
+  vita2d_wait_rendering_done();
+  if (font)
+    vita2d_free_pvf(font);
+  font = NULL;
+}
+
+static int use_pgf(void) { return pgf_missing == 0 && pgf; }
 
 static void text(int x, int y, unsigned color, float scale, const char *s) {
-  vita2d_pgf_draw_text(font, x, y, color, scale, s);
+  if (use_pgf())
+    vita2d_pgf_draw_text(pgf, x, y, color, scale, s);
+  else
+    vita2d_pvf_draw_text(font, x, y, color, scale, s);
 }
 static int text_w(float scale, const char *s) {
-  return vita2d_pgf_text_width(font, scale, s);
+  return use_pgf() ? vita2d_pgf_text_width(pgf, scale, s) : vita2d_pvf_text_width(font, scale, s);
 }
 
 /* s cut (with "...") to fit max_w pixels, never splitting a UTF-8 character */
@@ -447,11 +602,14 @@ static void refresh_status(void) {
 
 /* ------------------------------------------------------------- dialogs */
 
-/* msg split on '\n' (blank lines kept) and word-wrapped to the box. */
+/* msg split on '\n' (blank lines kept) and word-wrapped to max_w: at
+ * spaces, or between Chinese and Japanese characters (no spaces there). */
 #define BOX_TEXT_W (W - 220)
 static char wrapped[24][200];
 
-static int wrap(const char *msg) {
+static int cjk_at(const char *s, size_t i) { return (unsigned char)s[i] >= 0xE3; }
+
+static int wrap_to(const char *msg, int max_w) {
   int n = 0;
   const char *p = msg;
   while (*p && n < 24) {
@@ -464,12 +622,18 @@ static int wrap(const char *msg) {
       /* the longest run of words that fits */
       size_t cut = strlen(s), best = 0;
       char save;
+      size_t prev = 0; /* where the character before i starts */
       for (size_t i = 0; i <= cut; i++) {
-        if (s[i] != ' ' && s[i] != 0)
+        if (((unsigned char)s[i] & 0xC0) == 0x80)
+          continue; /* inside a character */
+        int brk = s[i] == ' ' || s[i] == 0 || (i > 0 && (cjk_at(s, i) || cjk_at(s, prev)));
+        if (i > 0)
+          prev = i;
+        if (!brk || i == 0)
           continue;
         save = s[i];
         s[i] = 0;
-        int fits = text_w(SMALL_S, s) <= BOX_TEXT_W;
+        int fits = text_w(SMALL_S, s) <= max_w;
         s[i] = save;
         if (!fits)
           break;
@@ -487,10 +651,19 @@ static int wrap(const char *msg) {
   }
   return n;
 }
+static int wrap(const char *msg) { return wrap_to(msg, BOX_TEXT_W); }
+
+/* the box's line step: 28, closer if a long (translated) text would not
+ * fit on the screen */
+static int box_step(int lines) {
+  int room = (H - 16 - 90) / (lines ? lines : 1);
+  return room < 28 ? (room < 20 ? 20 : room) : 28;
+}
 
 static void draw_box_text(int lines, int y0) {
+  int step = box_step(lines);
   for (int i = 0; i < lines; i++)
-    text(110, y0 + i * 28, C_WHITE, SMALL_S, fit(wrapped[i], SMALL_S, BOX_TEXT_W));
+    text(110, y0 + i * step, C_WHITE, SMALL_S, fit(wrapped[i], SMALL_S, BOX_TEXT_W));
 }
 
 /* Shows msg over the last screen; returns 1 for Cross, 0 for Circle. */
@@ -502,7 +675,7 @@ static int dialog(void (*under)(void), const char *msg, int ask) {
       under();
     vita2d_draw_rectangle(0, 0, W, H, C_SHADE);
     int lines = wrap(msg);
-    int bh = lines * 28 + 90;
+    int bh = lines * box_step(lines) + 90;
     int by = (H - bh) / 2;
     vita2d_draw_rectangle(90, by, W - 180, bh, C_BOX);
     vita2d_draw_rectangle(90, by, W - 180, 4, C_ACCENT);
@@ -510,12 +683,12 @@ static int dialog(void (*under)(void), const char *msg, int ask) {
     int y = by + bh - 26;
     if (ask) {
       glyph(W - 300, y - 6, B_CROSS);
-      text(W - 282, y + 1, C_WHITE, SMALL_S, "Yes"); /* +1: centred on the icon, as in the footer */
+      text(W - 282, y + 1, C_WHITE, SMALL_S, tr(S_YES)); /* +1: centred on the icon, as in the footer */
       glyph(W - 200, y - 6, B_CIRCLE);
-      text(W - 182, y + 1, C_WHITE, SMALL_S, "No");
+      text(W - 182, y + 1, C_WHITE, SMALL_S, tr(S_NO));
     } else {
       glyph(W - 200, y - 6, B_CROSS);
-      text(W - 182, y + 1, C_WHITE, SMALL_S, "OK");
+      text(W - 182, y + 1, C_WHITE, SMALL_S, tr(S_OK));
     }
     frame_end();
     if (b & SCE_CTRL_CROSS)
@@ -559,7 +732,7 @@ static int app_listed(const char *tid) {
 static void load_apps(void) {
   if (apps_loaded)
     return;
-  busy("Reading installed apps...");
+  busy(tr(S_READING_APPS));
   int cap = 0;
   napps = 0;
   SceUID d = sceIoDopen("ux0:app");
@@ -617,12 +790,14 @@ static int save_settings(const Settings *s) {
 }
 
 static void after_save(void (*under)(void), int ok, int autoboot_changed) {
+  char m[200];
+  snprintf(m, sizeof(m), tr(S_SAVE_FAILED), CONFIG);
   if (!ok)
-    dialog(under, "Could not save " CONFIG ".", 0);
+    dialog(under, m, 0);
   else if (autoboot_changed)
-    dialog(under, "Saved.\nAutoboot applies the next time the Vita starts.", 0);
+    dialog(under, tr(S_SAVED_AUTOBOOT), 0);
   else
-    dialog(under, "Saved.\nThe plugin uses the new settings within 30 seconds.", 0);
+    dialog(under, tr(S_SAVED), 0);
 }
 
 /* ------------------------------------------------------------- pickers */
@@ -651,14 +826,16 @@ static Settings edit;
 static int pick_rows(void) { return napps + (pick_multi ? 0 : 1); }
 
 static void draw_picker(void) {
-  char title[48] = "Choose the app to open at startup";
+  char title[160];
+  snprintf(title, sizeof(title), "%s", tr(S_PICK_AUTOBOOT));
   if (pick_multi && edit.nlaunchers)
-    snprintf(title, sizeof(title), "Choose launchers (%d selected)", edit.nlaunchers);
+    snprintf(title, sizeof(title), tr(S_PICK_LAUNCHERS_N), edit.nlaunchers);
   else if (pick_multi)
-    snprintf(title, sizeof(title), "Choose launchers");
+    snprintf(title, sizeof(title), "%s", tr(S_PICK_LAUNCHERS));
   header(title, NULL);
-  /* why games are missing; right-aligned with the title IDs below */
-  static const char note[] = "Vita games and PSP bubbles are not listed";
+  /* why games are missing; right-aligned with the title IDs below, in the
+   * room the title leaves */
+  const char *note = fit(tr(S_NOT_LISTED_NOTE), TEXT_S, W - 34 - 24 - text_w(TEXT_S, title) - 30);
   text(W - 34 - text_w(TEXT_S, note), 36, C_GREY, TEXT_S, note);
   int rows = pick_rows();
   for (int i = 0; i < ROWS && pick_top + i < rows; i++) {
@@ -668,7 +845,7 @@ static void draw_picker(void) {
     if (!pick_multi && r == 0) {
       int on = edit.autoboot[0] == 0;
       radio(34, y + 10, on, on || hl);
-      text(68, y + BASE, on || hl ? C_WHITE : C_OFF, TEXT_S, "None");
+      text(68, y + BASE, on || hl ? C_WHITE : C_OFF, TEXT_S, tr(S_NONE));
       continue;
     }
     const App *a = &apps[pick_multi ? r : r - 1];
@@ -678,18 +855,18 @@ static void draw_picker(void) {
       checkbox(34, y + 10, on, bright);
     else
       radio(34, y + 10, on, bright);
-    char right[40];
-    snprintf(right, sizeof(right), "%s%s", a->installed ? "" : "not installed  ", a->tid);
+    char right[96];
+    snprintf(right, sizeof(right), "%s%s%s", a->installed ? "" : tr(S_NOT_INSTALLED_TAG), a->installed ? "" : "  ", a->tid);
     int rw = text_w(TEXT_S, right);
     text(W - 34 - rw, y + BASE, bright ? C_ON_ID : C_OFF_ID, TEXT_S, right);
     text(68, y + BASE, bright ? C_WHITE : C_OFF, TEXT_S, fit(a->name, TEXT_S, W - 34 - rw - 68 - 24));
   }
   if (rows == 0)
-    text(34, LIST_Y + BASE, C_GREY, TEXT_S, "No apps found in ux0:app.");
-  char left[48];
-  snprintf(left, sizeof(left), "%d of %d", rows ? pick_sel + 1 : 0, rows);
+    text(34, LIST_Y + BASE, C_GREY, TEXT_S, tr(S_NO_APPS));
+  char left[64];
+  snprintf(left, sizeof(left), tr(S_N_OF_N), rows ? pick_sel + 1 : 0, rows);
   /* Triangle resets to the default: no launchers, or None */
-  static const Hint h[] = {{B_CROSS, "Select"}, {B_TRIANGLE, "Reset"}, {B_CIRCLE, "Save and close"}};
+  const Hint h[] = {{B_CROSS, tr(S_SELECT)}, {B_TRIANGLE, tr(S_RESET)}, {B_CIRCLE, tr(S_SAVE_CLOSE)}};
   footer(left, h, 3);
 }
 
@@ -722,7 +899,7 @@ static void picker(int multi) {
     if ((b & SCE_CTRL_CROSS) && rows) {
       if (multi) {
         if (!settings_has_launcher(&edit, apps[pick_sel].tid) && edit.nlaunchers >= MAX_LAUNCHERS)
-          dialog(draw_picker, "Up to 32 launchers can be selected.", 0);
+          dialog(draw_picker, tr(S_MAX_LAUNCHERS), 0);
         else
           settings_toggle_launcher(&edit, apps[pick_sel].tid);
       } else if (pick_sel == 0) {
@@ -734,9 +911,9 @@ static void picker(int multi) {
     if (b & SCE_CTRL_TRIANGLE) {
       if (multi) {
         /* the default is no launchers; ask, since leaving always saves */
-        char q[80];
-        snprintf(q, sizeof(q), "Clear all %d launchers?", edit.nlaunchers);
-        if (edit.nlaunchers && dialog(draw_picker, edit.nlaunchers == 1 ? "Clear the selected launcher?" : q, 1))
+        char q[160];
+        snprintf(q, sizeof(q), tr(S_CLEAR_ALL), edit.nlaunchers);
+        if (edit.nlaunchers && dialog(draw_picker, edit.nlaunchers == 1 ? tr(S_CLEAR_ONE) : q, 1))
           edit.nlaunchers = 0;
       } else { /* None, at the top of the list */
         edit.autoboot[0] = 0;
@@ -748,12 +925,8 @@ static void picker(int multi) {
         int ab = strcmp(edit.autoboot, saved.autoboot) != 0;
         if (ab && edit.autoboot[0] && st.other_autoboot) {
           const char *o = autoboot_name(st.other_autoboot);
-          char m[512];
-          snprintf(m, sizeof(m),
-                   "Open at startup won't work while %s is installed.\n\n"
-                   "To use it, remove %s's line from %s and restart the Vita.\n"
-                   "Or keep %s and set this to None.",
-                   o, o, tai_path, o);
+          char m[700];
+          snprintf(m, sizeof(m), tr(S_AUTOBOOT_BLOCKED), o, o, tai_path, o);
           dialog(draw_picker, m, 0);
         }
         /* no "applies at the next start" when another plugin stops it */
@@ -769,40 +942,62 @@ static void picker(int multi) {
 
 /* ------------------------------------------------------------- settings */
 
-static int set_sel;
+static int set_sel; /* a row, top to bottom */
 #define NSET 7
+/* Settings by what they act on: the plugin; after a game closes (wait,
+ * skip button, touch); in games (black screen, PS menu); the lock screen.
+ * set_order: the setting on each row (the setting numbers are those of the
+ * switch below). */
+static const int set_order[NSET] = {0, 3, 1, 2, 4, 5, 6};
+
+/* why setting k does nothing as set (a text id), or -1 */
+static int set_idle(int k) {
+  if (k == 0)
+    return -1;
+  if (!edit.enabled)
+    return S_IDLE_OFF;
+  if ((k == 1 || k == 2 || k == 3 || k == 5) && !edit.nlaunchers)
+    return S_IDLE_NO_LAUNCHERS;
+  if (k == 4 && !edit.nlaunchers && !edit.autoboot[0]) /* also quiets the start of the autoboot app */
+    return S_IDLE_NO_APPS;
+  return -1;
+}
 
 static void draw_settings(void) {
-  header("Settings", NULL);
-  char v[NSET][48];
-  snprintf(v[0], 48, "%s", edit.enabled ? "On" : "Off");
-  snprintf(v[1], 48, "%s", skip_names[edit.skip]);
-  snprintf(v[2], 48, "%s", edit.input_cancels ? "On" : "Off");
-  snprintf(v[3], 48, "%u ms", edit.return_delay_ms);
-  snprintf(v[4], 48, "%s", edit.hide_livearea ? "On" : "Off");
-  static const char *const locks[] = {"Show", "Skip at start", "Never show"};
-  snprintf(v[5], 48, "%s", edit.ps_menu ? "On" : "Off");
-  snprintf(v[6], 48, "%s", locks[edit.lockscreen]);
-  static const char *const names[NSET] = {"Plugin", "Skip button (hold while closing a game)",
-                                          "Touch or press on LiveArea cancels", "Wait before the launcher opens",
-                                          "Hide LiveArea (black screen)", "PS menu in games",
-                                          "Lock screen"};
+  header(tr(S_SETTINGS), NULL);
+  char v[NSET][64];
+  snprintf(v[0], 64, "%s", tr(edit.enabled ? S_ON : S_OFF));
+  snprintf(v[1], 64, "%s", skip_names[edit.skip]);
+  snprintf(v[2], 64, "%s", tr(edit.input_cancels ? S_ON : S_OFF));
+  snprintf(v[3], 64, "%u ms", edit.return_delay_ms);
+  snprintf(v[4], 64, "%s", tr(edit.hide_livearea ? S_ON : S_OFF));
+  static const int locks[] = {S_LOCK_SHOW, S_LOCK_SKIP_START, S_LOCK_NEVER};
+  snprintf(v[5], 64, "%s", tr(edit.ps_menu ? S_ON : S_OFF));
+  snprintf(v[6], 64, "%s", tr(locks[edit.lockscreen]));
+  static const int names[NSET] = {S_SET_PLUGIN, S_SET_SKIP, S_SET_INPUT, S_SET_WAIT,
+                                  S_SET_HIDE, S_SET_PSMENU, S_SET_LOCK};
   for (int i = 0; i < NSET; i++) {
-    int y = LIST_Y + i * ROW_H;
+    int k = set_order[i], y = LIST_Y + i * ROW_H, sel = i == set_sel;
     row_bg(i, set_sel);
-    text(34, y + BASE, C_WHITE, TEXT_S, names[i]);
-    text(W - 34 - text_w(TEXT_S, v[i]), y + BASE, i == set_sel ? C_WHITE : C_GREY, TEXT_S, v[i]);
+    /* greyed when it does nothing as set; still changeable */
+    int idle = set_idle(k) >= 0;
+    int vw = text_w(TEXT_S, v[k]);
+    text(34, y + BASE, idle ? (sel ? C_GREY : C_DIM) : C_WHITE, TEXT_S,
+         fit(tr(names[k]), TEXT_S, W - 34 - 34 - vw - 30));
+    text(W - 34 - vw, y + BASE, idle ? C_DIM : sel ? C_WHITE : C_GREY, TEXT_S, v[k]);
   }
-  const char *help[NSET] = {
-      "Off: the plugin does nothing (no returns, no autoboot).",
-      "Hold it while closing a game to stay on LiveArea.",
-      "A touch or button press on LiveArea also keeps you there.",
-      "After you close a game. L / R: 1000 ms steps.",
-      "Black instead of LiveArea while a game starts or closes. PS shows it.",
-      "PS in a game your launcher started: Resume, Quit or Go to LiveArea.",
-      "Skipping it skips the passcode too. Applies after a restart."};
-  text(34, LIST_Y + NSET * ROW_H + 30, C_GREY, SMALL_S, help[set_sel]);
-  static const Hint h[] = {{B_LR, "Change"}, {B_TRIANGLE, "Reset"}, {B_CIRCLE, "Save and close"}};
+  static const int help[NSET] = {S_HELP_PLUGIN, S_HELP_SKIP, S_HELP_INPUT, S_HELP_WAIT,
+                                 S_HELP_HIDE,   S_HELP_PSMENU, S_HELP_LOCK};
+  /* why it does nothing (if so), then the help: up to two lines in all */
+  int k = set_order[set_sel], why = set_idle(k), hy = LIST_Y + NSET * ROW_H + 30;
+  if (why >= 0) {
+    text(34, hy, C_YELLOW, SMALL_S, fit(tr(why), SMALL_S, W - 68));
+    hy += 26;
+  }
+  int hl = wrap_to(tr(help[k]), W - 68);
+  for (int i = 0; i < hl && i < (why >= 0 ? 1 : 2); i++)
+    text(34, hy + i * 26, C_GREY, SMALL_S, fit(wrapped[i], SMALL_S, W - 68));
+  const Hint h[] = {{B_LR, tr(S_CHANGE)}, {B_TRIANGLE, tr(S_RESET)}, {B_CIRCLE, tr(S_SAVE_CLOSE)}};
   footer(NULL, h, 3);
 }
 
@@ -820,7 +1015,7 @@ static void settings_screen(void) {
     if (b & SCE_CTRL_CROSS)
       d = 1;
     if (d || big) {
-      switch (set_sel) {
+      switch (set_order[set_sel]) {
       case 0: if (d) edit.enabled = !edit.enabled; break;
       case 1: if (d) edit.skip = (edit.skip + d + skip_count) % skip_count; break;
       case 2: if (d) edit.input_cancels = !edit.input_cancels; break;
@@ -850,13 +1045,9 @@ static void settings_screen(void) {
         int lock = edit.lockscreen != saved.lockscreen;
         int ok = save_settings(&edit);
         if (ok && lock && st.nolockscreen)
-          dialog(draw_settings,
-                 "Saved.\n\nNoLockScreen is installed and skips the lock screen itself.\n"
-                 "For this setting to work, remove nolockscreen.suprx's line from the\n"
-                 "tai config and restart the Vita.",
-                 0);
+          dialog(draw_settings, tr(S_SAVED_NOLOCK), 0);
         else if (ok && lock)
-          dialog(draw_settings, "Saved.\nThe lock screen setting applies the next time the Vita starts.", 0);
+          dialog(draw_settings, tr(S_SAVED_LOCK), 0);
         else
           after_save(draw_settings, ok, 0);
       }
@@ -875,14 +1066,14 @@ static char **log_lines;
 static int log_n, log_top;
 
 static void draw_log(void) {
-  header("Plugin log", LOG_FILE);
+  header(tr(S_LOG_TITLE), LOG_FILE);
   int rows = (H - LIST_Y - FOOTER_H) / 26;
   for (int i = 0; i < rows && log_top + i < log_n; i++)
     text(24, LIST_Y + 20 + i * 26, C_WHITE, TEXT_S, fit(log_lines[log_top + i], TEXT_S, W - 48));
   if (!log_n)
-    text(24, LIST_Y + 28, C_GREY, TEXT_S, "No log yet: the plugin writes it about 20 s after the Vita starts.");
-  static const Hint h[] = {{B_CIRCLE, "Back"}};
-  footer("Up / Down: scroll", h, 1);
+    text(24, LIST_Y + 28, C_GREY, TEXT_S, fit(tr(S_NO_LOG), TEXT_S, W - 48));
+  const Hint h[] = {{B_CIRCLE, tr(S_BACK)}};
+  footer(tr(S_SCROLL), h, 1);
 }
 
 static void log_screen(void) {
@@ -952,6 +1143,23 @@ static int copy_plugins(void) {
 
 enum { T_MAIN = 1, T_KERNEL = 2 };
 
+/* tai_error_text, in the app's language */
+static const char *tai_error(int r) {
+  switch (r) {
+  case TAI_ALREADY: return tr(S_TAI_ALREADY);
+  case TAI_NOT_PRESENT: return tr(S_TAI_NOT_PRESENT);
+  case TAI_NO_MAIN: return tr(S_TAI_NO_MAIN);
+  case TAI_TWO_MAIN: return tr(S_TAI_TWO_MAIN);
+  case TAI_ELSEWHERE: return tr(S_TAI_ELSEWHERE);
+  case TAI_NOT_TEXT: return tr(S_TAI_NOT_TEXT);
+  case TAI_TOO_BIG: return tr(S_TAI_TOO_BIG);
+  case TAI_NO_ROOM: return tr(S_TAI_NO_ROOM);
+  case TAI_NO_KERNEL: return tr(S_TAI_NO_KERNEL);
+  case TAI_TWO_KERNEL: return tr(S_TAI_TWO_KERNEL);
+  default: return tr(S_TAI_UNKNOWN);
+  }
+}
+
 /* Adds (install=1) or removes the lines of the plugins in `which` (T_MAIN,
  * T_KERNEL) in the tai config, in one write. A line already as asked is
  * left alone. On a failed check after writing, the backup is put back.
@@ -960,7 +1168,7 @@ static int edit_tai(int install, int which, char *msg, size_t msz) {
   size_t n;
   char *in = read_file(tai_path, TAI_MAX_SIZE, &n);
   if (!in) {
-    snprintf(msg, msz, "Could not read %s.", tai_path);
+    snprintf(msg, msz, tr(S_TAI_READ_FAIL), tai_path);
     return 0;
   }
   const TaiPlugin *pl[2] = {&TAI_PLUGIN, &TAI_KPLUGIN};
@@ -988,9 +1196,9 @@ static int edit_tai(int install, int which, char *msg, size_t msz) {
   free(out);
   if (r != TAI_OK || !changed) {
     if (r != TAI_OK)
-      snprintf(msg, msz, "%s\nNothing was changed.", tai_error_text(r));
+      snprintf(msg, msz, "%s\n%s", tai_error(r), tr(S_NOTHING_CHANGED));
     else
-      snprintf(msg, msz, "%s", tai_error_text(install ? TAI_ALREADY : TAI_NOT_PRESENT));
+      snprintf(msg, msz, "%s", tai_error(install ? TAI_ALREADY : TAI_NOT_PRESENT));
     free(in);
     free(cur);
     return r == TAI_OK;
@@ -999,7 +1207,7 @@ static int edit_tai(int install, int which, char *msg, size_t msz) {
   snprintf(backup, sizeof(backup), "%.*sconfig_rtl_backup.txt",
            (int)(strrchr(tai_path, '/') - tai_path + 1), tai_path);
   if (!write_raw(backup, in, n) || !file_equals(backup, in, n)) {
-    snprintf(msg, msz, "Could not write the backup %s.\nNothing was changed.", backup);
+    snprintf(msg, msz, tr(S_BACKUP_FAIL), backup);
     free(in);
     free(cur);
     return 0;
@@ -1017,14 +1225,16 @@ static int edit_tai(int install, int which, char *msg, size_t msz) {
   }
   if (!ok) {
     int restored = write_safe(tai_path, in, n);
-    snprintf(msg, msz, "Writing %s failed its check.\n%s", tai_path,
-             restored ? "The original file was put back." : "Restore it from the backup:");
+    size_t l0;
+    snprintf(msg, msz, tr(S_CHECK_FAIL), tai_path);
+    l0 = strlen(msg);
+    snprintf(msg + l0, msz - l0, "\n%s", tr(restored ? S_PUT_BACK : S_RESTORE_FROM));
     if (!restored) {
       size_t l = strlen(msg);
       snprintf(msg + l, msz - l, "\n%s", backup);
     }
   } else {
-    snprintf(msg, msz, "%s %s\nBackup: %s", install ? "Done: added to" : "Removed from", tai_path, backup);
+    snprintf(msg, msz, tr(install ? S_DONE_ADDED : S_REMOVED_FROM), tai_path, backup);
   }
   free(back);
   free(in);
@@ -1035,28 +1245,14 @@ static int edit_tai(int install, int which, char *msg, size_t msz) {
 static void install_plugin(void) {
   char q[800];
   if (k_wanted())
-    snprintf(q, sizeof(q),
-             "Install the plugin (%s)?\n\n"
-             "Copies return-to-launcher.suprx and its kernel plugin\n"
-             "(black screen, PS menu), return-to-launcher-hide-livearea.skprx,\n"
-             "to ur0:tai, and adds one line for each (under *main and\n"
-             "*KERNEL) in %s. A backup is saved first.\n\n"
-             "Then restart the Vita. If it does not start properly,\n"
-             "hold L while powering on to start without plugins.",
-             APP_VERSION, tai_path);
+    snprintf(q, sizeof(q), tr(S_INSTALL_Q_K), APP_VERSION, tai_path);
   else
-    snprintf(q, sizeof(q),
-             "Install the plugin (%s)?\n\n"
-             "Copies it to %s and adds one line under *main\n"
-             "in %s (a backup is saved first).\n\n"
-             "Then restart the Vita. If it does not start properly,\n"
-             "hold L while powering on to start without plugins.",
-             APP_VERSION, plugin_path, tai_path);
+    snprintf(q, sizeof(q), tr(S_INSTALL_Q), APP_VERSION, plugin_path, tai_path);
   if (!dialog(draw_main, q, 1))
     return;
-  busy("Installing...");
+  busy(tr(S_INSTALLING));
   if (!copy_plugins()) {
-    dialog(draw_main, "Could not copy the plugin files.\nThe tai config was not changed.", 0);
+    dialog(draw_main, tr(S_COPY_FAIL), 0);
     refresh_status();
     return;
   }
@@ -1067,8 +1263,7 @@ static void install_plugin(void) {
     reboot_needed = 1;
   char m2[700];
   snprintf(m2, sizeof(m2), "%s\n%s", msg,
-           ok ? (saved.nlaunchers ? "Restart the Vita to start it." : "Restart the Vita, then choose your launchers.")
-              : "");
+           ok ? tr(saved.nlaunchers ? S_RESTART_TO_START : S_RESTART_THEN_CHOOSE) : "");
   dialog(draw_main, m2, 0);
 }
 
@@ -1076,33 +1271,34 @@ static void install_plugin(void) {
  * newer), and adds the kernel plugin's line if it is wanted and missing.
  * at_start: offered on opening. */
 static void update_plugin(int at_start) {
-  char q[600], from[48];
+  char q[1200], from[96];
   int add_k = k_wanted() && !st.k_in_config;
-  snprintf(from, sizeof(from), "%s", st.running[0] ? st.running : "an older version");
+  snprintf(from, sizeof(from), "%s", st.running[0] ? st.running : tr(S_OLDER_VERSION));
   if (st.file == 0)
-    snprintf(q, sizeof(q), "The plugin file is missing.\nCopy this app's plugin (%s) to\n%s?", APP_VERSION,
-             plugin_path);
+    snprintf(q, sizeof(q), tr(S_UPD_MISSING), APP_VERSION, plugin_path);
   else if (st.newer)
-    snprintf(q, sizeof(q), "Replace the installed plugin (%s) with\nthis app's older %s?\n%s", st.running,
-             APP_VERSION, plugin_path);
+    snprintf(q, sizeof(q), tr(S_UPD_REPLACE_NEWER), st.running, APP_VERSION, plugin_path);
   else if (st.file == 1 && add_k)
-    snprintf(q, sizeof(q), "Add the kernel plugin (black screen, PS menu)?\n\nCopies it to %s\nand adds its line under *KERNEL in %s\n"
-             "(a backup is saved first).", kplugin_path, tai_path);
+    snprintf(q, sizeof(q), tr(S_UPD_ADD_K), kplugin_path, tai_path);
   else if (st.file == 1)
-    snprintf(q, sizeof(q), "Update the kernel plugin (black screen, PS menu)?\n%s", kplugin_path);
-  else
-    snprintf(q, sizeof(q), "%sUpdate the plugin from %s to %s?\n%s",
-             at_start ? "This app has a newer plugin.\n\n" : "", from, APP_VERSION, plugin_path);
+    snprintf(q, sizeof(q), tr(S_UPD_K), kplugin_path);
+  else {
+    q[0] = 0;
+    if (at_start)
+      snprintf(q, sizeof(q), "%s\n\n", tr(S_UPD_NEWER_AT_START));
+    size_t l0 = strlen(q);
+    snprintf(q + l0, sizeof(q) - l0, tr(S_UPD_PLUGIN), from, APP_VERSION, plugin_path);
+  }
   size_t l = strlen(q);
-  if (add_k && st.file != 1)
-    snprintf(q + l, sizeof(q) - l,
-             "\n\nAlso adds the kernel plugin for the black screen\nand the PS menu (%s)\nand its line under *KERNEL in the tai config\n"
-             "(a backup is saved first).", kplugin_path);
-  else if (!add_k)
-    snprintf(q + l, sizeof(q) - l, "\n\nThe tai config is not changed.");
+  if (add_k && st.file != 1) {
+    snprintf(q + l, sizeof(q) - l, "\n\n");
+    l = strlen(q);
+    snprintf(q + l, sizeof(q) - l, tr(S_UPD_ALSO_K), kplugin_path);
+  } else if (!add_k)
+    snprintf(q + l, sizeof(q) - l, "\n\n%s", tr(S_UPD_TAI_SAME));
   if (!dialog(draw_main, q, 1))
     return;
-  busy("Updating...");
+  busy(tr(S_UPDATING));
   int ok = copy_plugins();
   char msg[512] = "";
   if (ok && add_k)
@@ -1110,32 +1306,31 @@ static void update_plugin(int at_start) {
   refresh_status();
   if (ok)
     reboot_needed = 1;
-  char m[700];
-  if (ok)
-    snprintf(m, sizeof(m), "%s%sDone. Restart the Vita to use %s.", msg, msg[0] ? "\n" : "", APP_VERSION);
-  else if (msg[0])
+  char m[900];
+  if (ok) {
+    snprintf(m, sizeof(m), "%s%s", msg, msg[0] ? "\n" : "");
+    size_t l1 = strlen(m);
+    snprintf(m + l1, sizeof(m) - l1, tr(S_UPD_DONE), APP_VERSION);
+  } else if (msg[0])
     snprintf(m, sizeof(m), "%s", msg);
   else
-    snprintf(m, sizeof(m), "Could not write the plugin files:\n%s", plugin_path);
+    snprintf(m, sizeof(m), tr(S_WRITE_FAIL), plugin_path);
   dialog(draw_main, m, 0);
 }
 
 static void remove_plugin(void) {
-  char q[400];
-  snprintf(q, sizeof(q),
-           "Remove the plugin?\n\nRemoves its lines from %s\n(a backup is saved first). The plugin files and\n"
-           "your settings stay, so Install puts it back.",
-           tai_path);
+  char q[700];
+  snprintf(q, sizeof(q), tr(S_REMOVE_Q), tai_path);
   if (!dialog(draw_main, q, 1))
     return;
-  busy("Removing...");
+  busy(tr(S_REMOVING));
   char msg[512];
   int ok = edit_tai(0, T_MAIN | T_KERNEL, msg, sizeof(msg));
   refresh_status();
   if (ok)
     reboot_needed = 1;
-  char m2[600];
-  snprintf(m2, sizeof(m2), "%s%s", msg, ok ? "\nRestart the Vita to unload it." : "");
+  char m2[800];
+  snprintf(m2, sizeof(m2), "%s%s%s", msg, ok ? "\n" : "", ok ? tr(S_RESTART_UNLOAD) : "");
   dialog(draw_main, m2, 0);
 }
 
@@ -1180,8 +1375,11 @@ static void draw_main(void) {
   char right[64];
   snprintf(right, sizeof(right), "%s", APP_VERSION);
   header("Return to Launcher", right);
-  if (test_mode)
-    text(260, 36, C_YELLOW, TEXT_S, "TEST MODE");
+  if (test_mode) {
+    char tm[64]; /* which font, and how many letters the old one lacks */
+    snprintf(tm, sizeof(tm), "TEST MODE  lang %d  %s %d", lang_get(), use_pgf() ? "pgf" : "pvf", pgf_missing);
+    text(260, 36, C_YELLOW, TEXT_S, tm);
+  }
   for (int i = 0; i < nmenu; i++) {
     int y = LIST_Y + i * ROW_H;
     row_bg(i, menu_sel);
@@ -1189,45 +1387,46 @@ static void draw_main(void) {
     const char *label = "";
     switch (menu[i]) {
     case M_LAUNCHERS:
-      label = "Launchers";
+      label = tr(S_LAUNCHERS);
       if (saved.nlaunchers == 1)
         snprintf(v, sizeof(v), "%s", app_name(saved.launchers[0]));
       else
-        snprintf(v, sizeof(v), "%d selected", saved.nlaunchers);
+        snprintf(v, sizeof(v), tr(S_N_SELECTED), saved.nlaunchers);
       break;
     case M_AUTOBOOT:
-      label = "Open at startup";
+      label = tr(S_OPEN_AT_STARTUP);
       if (!saved.autoboot[0])
-        snprintf(v, sizeof(v), "None");
+        snprintf(v, sizeof(v), "%s", tr(S_NONE));
       else if (!app_installed(saved.autoboot))
-        snprintf(v, sizeof(v), "%s (not installed)", saved.autoboot);
+        snprintf(v, sizeof(v), tr(S_NOT_INSTALLED_PAREN), saved.autoboot);
       else
         snprintf(v, sizeof(v), "%s", app_name(saved.autoboot));
       break;
     case M_SETTINGS:
-      label = "Settings";
+      label = tr(S_SETTINGS);
       if (!saved.enabled) {
-        snprintf(v, sizeof(v), "Off");
+        snprintf(v, sizeof(v), "%s", tr(S_OFF));
       } else { /* the main settings, short */
-        static const char *const lock[] = {"", ", lock screen on wake only", ", no lock screen"};
-        snprintf(v, sizeof(v), "On, wait %u ms%s%s%s", saved.return_delay_ms,
-                 saved.hide_livearea ? ", black screen" : "", saved.ps_menu ? ", PS menu" : "",
-                 lock[saved.lockscreen]);
+        snprintf(v, sizeof(v), tr(S_SUM_ON), saved.return_delay_ms);
+        size_t l = strlen(v);
+        snprintf(v + l, sizeof(v) - l, "%s%s%s", saved.hide_livearea ? tr(S_SUM_BLACK) : "",
+                 saved.ps_menu ? tr(S_SUM_PSMENU) : "",
+                 saved.lockscreen == 1 ? tr(S_SUM_LOCK_WAKE) : saved.lockscreen == 2 ? tr(S_SUM_NO_LOCK) : "");
       }
       break;
-    case M_INSTALL: label = "Install plugin"; break;
+    case M_INSTALL: label = tr(S_INSTALL); break;
     case M_UPDATE:
-      label = st.file == 0 ? "Copy plugin file" : st.newer ? "Replace plugin"
-            : st.file == 1 ? (st.k_in_config ? "Update kernel plugin" : "Add kernel plugin")
-            : "Update plugin";
+      label = tr(st.file == 0 ? S_COPY_FILE : st.newer ? S_REPLACE
+              : st.file == 1 ? (st.k_in_config ? S_UPDATE_K : S_ADD_K)
+              : S_UPDATE);
       if (st.file == 2 && st.running[0])
         snprintf(v, sizeof(v), "%s  >  %s", st.running, APP_VERSION);
       else
         snprintf(v, sizeof(v), "%s", APP_VERSION);
       break;
-    case M_REMOVE: label = "Remove plugin"; break;
-    case M_LOG: label = "View plugin log"; break;
-    case M_REBOOT: label = "Restart the Vita now"; break;
+    case M_REMOVE: label = tr(S_REMOVE); break;
+    case M_LOG: label = tr(S_VIEW_LOG); break;
+    case M_REBOOT: label = tr(S_RESTART_NOW); break;
     }
     text(34, y + BASE, C_WHITE, TEXT_S, label);
     int lw = text_w(TEXT_S, label);
@@ -1240,35 +1439,34 @@ static void draw_main(void) {
   unsigned dot;
   if (!st.tai_ok) {
     dot = C_YELLOW;
-    snprintf(s, sizeof(s), "Could not read the tai config");
+    snprintf(s, sizeof(s), "%s", tr(S_ST_TAI_FAIL));
   } else if (st.in_config && st.file == 0) {
     dot = C_YELLOW;
-    snprintf(s, sizeof(s), "The plugin file is missing");
+    snprintf(s, sizeof(s), "%s", tr(S_ST_MISSING));
   } else if (st.in_config && reboot_needed) {
     dot = C_YELLOW;
-    snprintf(s, sizeof(s), "Restart the Vita to use %s", APP_VERSION);
+    snprintf(s, sizeof(s), tr(S_ST_RESTART), APP_VERSION);
   } else if (st.in_config && st.file == 2 && st.newer) {
     dot = C_GREEN;
-    snprintf(s, sizeof(s), "Installed and running (%s, newer than this app's)", st.running);
+    snprintf(s, sizeof(s), tr(S_ST_NEWER), st.running);
   } else if (st.in_config && st.file == 1 && update_due()) {
     dot = C_YELLOW;
-    snprintf(s, sizeof(s), st.k_in_config ? "The kernel plugin needs updating"
-                                          : "The kernel plugin (black screen, PS menu) is not installed");
+    snprintf(s, sizeof(s), "%s", tr(st.k_in_config ? S_ST_K_UPDATE : S_ST_K_MISSING));
   } else if (st.in_config && st.file == 2) {
     dot = C_YELLOW;
-    snprintf(s, sizeof(s), "Update available: %s  >  %s", st.running[0] ? st.running : "older", APP_VERSION);
+    snprintf(s, sizeof(s), tr(S_ST_UPDATE), st.running[0] ? st.running : tr(S_ST_OLDER), APP_VERSION);
   } else if (st.in_config && strcmp(st.running, APP_VERSION) == 0) {
     dot = C_GREEN;
-    snprintf(s, sizeof(s), "Installed and running (%s)", st.running);
+    snprintf(s, sizeof(s), tr(S_ST_RUNNING), st.running);
   } else if (st.in_config) {
     dot = C_YELLOW;
-    snprintf(s, sizeof(s), "Installed: restart the Vita to use %s", APP_VERSION);
+    snprintf(s, sizeof(s), tr(S_ST_INSTALLED_RESTART), APP_VERSION);
   } else {
     dot = C_OFF_BOX;
-    snprintf(s, sizeof(s), "Not installed");
+    snprintf(s, sizeof(s), "%s", tr(S_ST_NOT_INSTALLED));
   }
   vita2d_draw_fill_circle(40, y - 7, 6, dot);
-  text(56, y, C_WHITE, SMALL_S, s);
+  text(56, y, C_WHITE, SMALL_S, fit(s, SMALL_S, W - 80));
   y += 26;
   text(56, y, C_GREY, SMALL_S, tai_path);
   if (st.in_config && strcmp(plugin_path, DEFAULT_PLUGIN) != 0 && !test_mode) {
@@ -1278,33 +1476,41 @@ static void draw_main(void) {
   y += 32;
   if (st.k_elsewhere) {
     text(34, y, C_YELLOW, SMALL_S,
-         fit("The kernel plugin is listed outside *KERNEL in the tai config.", SMALL_S, W - 60));
+         fit(tr(S_W_K_ELSEWHERE), SMALL_S, W - 60));
     y += 28;
   }
   if (st.elsewhere) {
-    text(34, y, C_YELLOW, SMALL_S, fit("The plugin is also listed outside *main in the tai config.", SMALL_S, W - 60));
+    text(34, y, C_YELLOW, SMALL_S, fit(tr(S_W_ELSEWHERE), SMALL_S, W - 60));
     y += 28;
   }
   if (st.other_autoboot && autoboot_returns(st.other_autoboot)) {
-    snprintf(s, sizeof(s), "%s also reopens launchers: remove its line from the tai config.",
-             autoboot_name(st.other_autoboot));
+    snprintf(s, sizeof(s), tr(S_W_ALSO_REOPENS), autoboot_name(st.other_autoboot));
     text(34, y, C_YELLOW, SMALL_S, fit(s, SMALL_S, W - 60));
     y += 28;
   } else if (saved.autoboot[0] && st.other_autoboot) {
-    snprintf(s, sizeof(s), "Open at startup is off while %s is installed.", autoboot_name(st.other_autoboot));
+    snprintf(s, sizeof(s), tr(S_W_AUTOBOOT_OFF), autoboot_name(st.other_autoboot));
     text(34, y, C_YELLOW, SMALL_S, fit(s, SMALL_S, W - 60));
     y += 28;
   }
   if (reboot_needed)
-    text(34, y, C_YELLOW, SMALL_S, "Restart the Vita to apply the plugin change.");
-  static const Hint h[] = {{B_CROSS, "Select"}, {B_CIRCLE, "Exit"}};
+    text(34, y, C_YELLOW, SMALL_S, fit(tr(S_W_RESTART_APPLY), SMALL_S, W - 60));
+  const Hint h[] = {{B_CROSS, tr(S_SELECT)}, {B_CIRCLE, tr(S_EXIT)}};
   footer(NULL, h, 2);
 }
 
 int main(void) {
+  /* the Vita's language (system settings) */
+  SceAppUtilInitParam ip;
+  SceAppUtilBootParam bp;
+  memset(&ip, 0, sizeof(ip));
+  memset(&bp, 0, sizeof(bp));
+  sceAppUtilInit(&ip, &bp);
+  int lang = 1;
+  sceAppUtilSystemParamGetInt(SCE_SYSTEM_PARAM_ID_LANG, &lang);
+  lang_set(lang);
   vita2d_init();
   vita2d_set_clear_color(C_BG);
-  font = vita2d_load_default_pgf();
+  fonts_load();
   sceCtrlSetSamplingMode(SCE_CTRL_MODE_ANALOG); /* the left stick scrolls */
   find_paths();
   load_settings();
@@ -1325,6 +1531,11 @@ int main(void) {
       menu_sel = (menu_sel + 1) % nmenu;
     if (b & SCE_CTRL_CIRCLE)
       break;
+    if (test_mode && (b & SCE_CTRL_SELECT)) { /* test mode: SELECT tries the next language */
+      lang_set((lang_get() + 1) % LANG_COUNT);
+      fonts_free();
+      fonts_load();
+    }
     if (b & SCE_CTRL_CROSS) {
       switch (menu[menu_sel]) {
       case M_LAUNCHERS: picker(1); break;
@@ -1335,7 +1546,7 @@ int main(void) {
       case M_REMOVE: remove_plugin(); break;
       case M_LOG: log_screen(); break;
       case M_REBOOT:
-        if (dialog(draw_main, "Restart the Vita now?", 1))
+        if (dialog(draw_main, tr(S_RESTART_Q), 1))
           scePowerRequestColdReset();
         break;
       }
@@ -1344,8 +1555,10 @@ int main(void) {
     draw_main();
     frame_end();
   }
+  fonts_free();
+  if (pgf)
+    vita2d_free_pgf(pgf);
   vita2d_fini();
-  vita2d_free_pgf(font);
   sceKernelExitProcess(0);
   return 0;
 }

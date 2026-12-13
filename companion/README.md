@@ -6,7 +6,7 @@ A Vita app (title ID `RTLCONFIG`) to install, update and remove the ReturnToLaun
 
 ```
 ./build.sh          # builds the plugin, the app and build-vita/ReturnToLauncher.vpk
-make -C test        # host tests: tai config edits, config.txt rewrite, param.sfo names, app list rules
+make -C test        # host tests: tai config edits, config.txt rewrite, param.sfo names, app list rules, translations
 ```
 
 ## What it changes on the Vita
@@ -20,7 +20,9 @@ make -C test        # host tests: tai config edits, config.txt rewrite, param.sf
 The app and the plugin it carries have the same version, from `../VERSION` (`build.sh` also turns it into the Vita's `APP_VER`, e.g. 1.0.0 is `01.00`). Whether the installed plugin needs updating is decided by comparing the files, not the numbers; `plugin.ver` (written by the running plugin) gives the version shown. When the installed plugin differs and isn't newer, the app offers the update once when it opens.
 - `ux0:app` is only read.
 
-Test mode: if `ux0:data/ReturnToLauncher/companion_test` exists, the tai config and plugin file used are those in `ux0:data/ReturnToLauncher/taitest/`.
+Test mode: if `ux0:data/ReturnToLauncher/companion_test` exists, the tai config and plugin file used are those in `ux0:data/ReturnToLauncher/taitest/`. In test mode SELECT on the main screen shows the app in the next language, to check every translation.
+
+The texts are in `src/lang.c` (English) and `src/lang/` (one file per language, by the Vita's language number). A language file may leave a text out: English stands in. Each translation keeps the English text's `%s` / `%d` / `%u` in the same order; the host tests check this.
 
 ## Credits
 

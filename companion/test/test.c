@@ -7,6 +7,7 @@
 #include "../src/settings.h"
 #include "../src/applist.h"
 #include "../src/version.h"
+#include "../src/lang.h"
 #include "../../plugin/default_config.h"
 
 static int fails, total;
@@ -424,7 +425,92 @@ static void sort_tests(void) {
     printf("      %s  %s\n", apps[i].tid, apps[i].name);
 }
 
+/* the printf conversions in s, in order ("ssd"); 0 if one is not %s/%d/%u */
+static int conversions(const char *s, char *out, size_t n) {
+  size_t k = 0;
+  for (; *s; s++) {
+    if (*s != '%')
+      continue;
+    s++;
+    if (*s == '%')
+      continue;
+    while (*s && strchr("-+ #0123456789.", *s))
+      s++;
+    if (*s != 's' && *s != 'd' && *s != 'u')
+      return 0;
+    if (k + 1 < n)
+      out[k++] = *s;
+  }
+  out[k] = 0;
+  return 1;
+}
+
+/* well-formed UTF-8, no control characters but \n */
+static int good_utf8(const char *s) {
+  const unsigned char *p = (const unsigned char *)s;
+  while (*p) {
+    int n = *p < 0x80 ? 0 : (*p & 0xE0) == 0xC0 ? 1 : (*p & 0xF0) == 0xE0 ? 2 : (*p & 0xF8) == 0xF0 ? 3 : -1;
+    if (n < 0 || (*p < 0x20 && *p != '\n'))
+      return 0;
+    p++;
+    for (int i = 0; i < n; i++, p++)
+      if ((*p & 0xC0) != 0x80)
+        return 0;
+  }
+  return 1;
+}
+
+static void lang_tests(void) {
+  static const char *const names[LANG_COUNT] = {"ja", "en-US", "fr", "es", "de", "it", "nl", "pt", "ru", "ko",
+                                                "zh-Hant", "zh-Hans", "fi", "sv", "da", "no", "pl", "pt-BR",
+                                                "en-GB", "tr"};
+  for (int id = 0; id < S_COUNT; id++) {
+    char c[16];
+    const char *en = lang_text(1, id);
+    if (!en || !conversions(en, c, sizeof(c)) || !good_utf8(en)) {
+      char m[64];
+      snprintf(m, sizeof(m), "lang: English text %d is set and well-formed", id);
+      check(m, 0);
+    }
+  }
+  for (int l = 0; l < LANG_COUNT; l++) {
+    int missing = 0, bad = 0, first = -1;
+    for (int id = 0; id < S_COUNT; id++) {
+      const char *t = lang_text(l, id), *en = lang_text(1, id);
+      char a[16], b[16];
+      if (!t) {
+        missing++;
+        first = first < 0 ? id : first;
+        continue;
+      }
+      if (!en || !conversions(en, a, sizeof(a)) || !conversions(t, b, sizeof(b)) || strcmp(a, b) || !good_utf8(t)) {
+        bad++;
+        first = first < 0 ? id : first;
+      }
+    }
+    char m[160];
+    snprintf(m, sizeof(m), "lang %s: all %d texts, same %%s/%%d/%%u order as English (missing %d, bad %d, first %d)",
+             names[l], S_COUNT, missing, bad, first);
+    check(m, !missing && !bad);
+  }
+  /* tr() falls back, and a bad language number means English */
+  lang_set(99);
+  check("lang: an unknown language number gives English", lang_get() == 1 && !strcmp(tr(S_YES), "Yes"));
+  lang_set(4);
+  check("lang: German is used when set", !strcmp(tr(S_YES), "Ja"));
+  check("lang: an unknown text id gives an empty text", !strcmp(tr(S_COUNT), "") && !strcmp(tr(-1), ""));
+  lang_set(1);
+  /* the app's tai errors say the same as taicfg.c's English */
+  static const int codes[] = {TAI_ALREADY, TAI_NOT_PRESENT, TAI_NO_MAIN, TAI_TWO_MAIN, TAI_ELSEWHERE, TAI_NOT_TEXT,
+                              TAI_TOO_BIG, TAI_NO_ROOM, TAI_NO_KERNEL, TAI_TWO_KERNEL};
+  int same = 1;
+  for (int i = 0; i < (int)(sizeof(codes) / sizeof(codes[0])); i++)
+    same = same && !strcmp(tai_error_text(codes[i]), tr(S_TAI_ALREADY + i));
+  check("lang: the English tai errors match taicfg.c", same);
+}
+
 int main(void) {
+  lang_tests();
   sort_tests();
   tai_tests();
   settings_tests();

@@ -17,7 +17,7 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${CMAKE_SOURCE_DI
 
 set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -Wall -Wextra -O2 -std=gnu11")
 
-add_executable(${PROJECT_NAME} src/main.c src/taicfg.c src/settings.c src/applist.c src/version.c)
+add_executable(${PROJECT_NAME} src/main.c src/lang.c src/taicfg.c src/settings.c src/applist.c src/version.c)
 target_compile_definitions(${PROJECT_NAME} PRIVATE APP_VERSION="${APP_VERSION}")
 target_link_libraries(${PROJECT_NAME}
   vita2d
