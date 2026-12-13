@@ -247,7 +247,10 @@ static int m_output(int port, const void *buf) {
       }
     }
   }
-  if ((on || menu_on || menu_pressing || mute_until || ig_state) && buf) { /* LiveArea's sounds through the whole PS press (its opening sound came at the press) */
+  /* LiveArea's sounds through the whole PS press (its opening sound came at
+   * the press), but not once Go to LiveArea is chosen (ig_state 6, 7): its
+   * opening sound then confirms the choice, as PS does without the menu */
+  if ((on || menu_on || menu_pressing || mute_until || (ig_state && ig_state != 6 && ig_state != 7)) && buf) {
     if (mute_until && !on && now_us() >= mute_until)
       mute_until = 0; /* the boot mute ran out */
     SceUID sp = shell_pid, me = ksceKernelGetProcessId();
