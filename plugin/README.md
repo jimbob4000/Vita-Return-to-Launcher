@@ -45,7 +45,7 @@ While a game your launcher started is in front, the plugin holds SceShell's own 
 
 **Adrenaline** holds a PS lock of its own and, in its PS Button Mode *LiveArea*, asks for its LiveArea itself (`sceAppMgrLaunchAppByName2` on its own title). In Adrenaline games (ScePspemu in the process) the kernel plugin holds that request while the menu is open: Go to LiveArea lets it through, Resume and Quit drop it. Its other modes, its own menu and its own Go To LiveArea Screen are untouched.
 
-**Fallbacks:** where SceShell refuses the lock, a short press shows the game's picture, blurred, at once, LiveArea comes and goes behind it, and the menu appears on the game's frame about 1 s later (timings: [docs/ps-menu-timings.md](../docs/ps-menu-timings.md)). With the lock held, a game that hasn't drawn yet (a loading picture), or whose frame isn't 960 x 544 or 480 x 272, gets LiveArea.
+**Fallbacks:** where SceShell refuses the lock, a short press shows the game's picture, blurred, at once, LiveArea comes and goes behind it, and the menu appears on the game's frame about 1 s later (timings: [docs/ps-menu-timings.md](../docs/ps-menu-timings.md)). With the lock held, a game that hasn't drawn yet (a loading picture), or whose frame isn't 960 x 544 or 480 x 272, gets LiveArea. A game that uses PS for its own menu (DSVita) gets this menu first; after Resume game its own menu works as usual.
 
 ## The lock screen (`lockscreen`)
 
