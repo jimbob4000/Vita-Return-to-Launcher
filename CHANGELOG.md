@@ -2,6 +2,10 @@
 
 One version covers the plugin and the app; it is set in `VERSION`.
 
+## 1.2.1
+
+- **Fix:** the PS menu no longer closes when a Shell overlay such as VitaTuner's FPS HUD draws. The HUD is hidden while the menu is open and returns when it closes.
+
 ## 1.2.0
 
 - **Minimal PS menu:** a new choice for **PS menu in games**: Minimal (`ps_menu=2`). The three choices side by side in one row between two lines, with button hints below, in the spirit of the PSP; no game icon or name. Left and right (d-pad or stick) move along the row; up and down still work. Hints in the Vita's language, with the system's confirm button. Needs the 1.2.0 kernel plugin; with an older one, or labels too long for one row, the usual menu shows.

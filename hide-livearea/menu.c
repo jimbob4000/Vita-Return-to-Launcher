@@ -214,6 +214,8 @@ static int menu_ready;
 static int menu_err = -2; /* why not ready: -2 no memory, -3 bad image, -4 no input hooks */
 static volatile SceUID menu_pid, menu_guid; /* armed game, 0 = off */
 static volatile int game_drew;
+static volatile int ig_state; /* PS-menu path; read by the display hook */
+static volatile int ig_direct; /* menu opened under SceShell's PS lock */
 static int menu_flipped;               /* the first screen swap after opening done */
 #define MENU_FLIP_US (100 * 1000)
 static volatile SceUInt64 menu_cover_until; /* LiveArea hidden until then (0: not) */
@@ -274,6 +276,14 @@ static int menu_frame(int head, int index, const SceDisplayFrameBuf *p, const Sc
       menu_layer_ours = 0;
       menu_layer_t = now_us();
     }
+  }
+  if (ig_direct && ig_state == 2 && index == SHELL_LAYER && pid == shell_pid) {
+    /* The direct menu is painted into the game's frame. Hide Shell's layer
+     * above it too, so ScePaf HUDs such as VitaTuner's FPS text don't cover
+     * the menu. The next Shell frame is passed through as soon as it closes. */
+    shell_shown = 1;
+    *out = NULL;
+    return 1;
   }
   if (menu_cover_until && index == SHELL_LAYER && p && pid == shell_pid) {
     if (now_us() < menu_cover_until) { /* LiveArea, while the menu is drawn: black instead */
@@ -1243,13 +1253,11 @@ static int gf_open(char *base, int pitch) {
  * lock (ig_direct_start) a press goes straight to 2. */
 #define IG_ZOOM_US (600 * 1000) /* LiveArea's opening zoom, with a margin */
 static volatile SceUInt64 ig_skip_until; /* our own PS press (Go to LiveArea): not a menu press */
-static int ig_state;
 static SceUInt64 ig_t, ig_t1, ig_treq;
 /* 0x010E: the plugin holds SceShell's PS lock for the armed game: a short
  * PS press opens the menu straight on the game's frame (ig_direct), with
  * no cover and no LiveArea */
 static volatile int ig_pslock;
-static int ig_direct;
 static SceUInt64 ig_unlock_t;
 static SceUInt64 ig_la_t; /* when LiveArea first drew after Go to LiveArea */
 static SceUInt64 ig_psl_down; /* PS went down, locked: the menu at a short release */
@@ -1454,7 +1462,11 @@ static int ig_step(int b, int rise, const SceCtrlData *pad) {
   }
   if (ig_state == 2) { /* the menu on the paused game */
     menu_screens_tidy(); /* the cover stays while SceShell's layer shows it (ig_ghost) */
-    if (shell_drew_t > ig_t1) { /* LiveArea came (PS): the game must not stay paused by us */
+    /* With SceShell's PS lock, the menu is already open directly on the
+     * game's frame. Shell can still draw pages over that frame (for example
+     * VitaTuner's FPS HUD); that is not LiveArea taking over. Only the
+     * fallback path waits for LiveArea after the original PS press. */
+    if (!ig_direct && shell_drew_t > ig_t1) { /* LiveArea came (PS): the game must not stay paused by us */
       if (ig_resume)
         ig_resume(ig_pid);
       ig_end();
