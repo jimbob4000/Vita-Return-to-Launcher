@@ -690,6 +690,7 @@ static struct {
   SceInt32 trk_appid;   /* its app id, seen while in front (for quitting it) */
   int trk_in_front;     /* it was in front at the last poll it was alive */
   int stay;             /* LiveArea was chosen in the PS menu: no return */
+  int stay_left;        /* after that choice, the game was observed off screen */
   SceUInt64 t_left;     /* when it last left the front */
   int gone_in_front;    /* died in front or just after leaving it: the same
                            title starting again is a restart */
@@ -1028,12 +1029,14 @@ static void menu_step(void) {
   switch (c & 0xFF) {
   case RTL_MENU_RESUME:
     st.stay = 0;
+    st.stay_left = 0;
     log_line("PS menu: resume %s", st.trk.id);
     if (st.state == ARMED)
       open_title(st.trk.id, 0x20000, "", "PS menu");
     break;
   case RTL_MENU_QUIT:
     st.stay = 0; /* Quit always goes back to the launcher */
+    st.stay_left = 0;
     if (st.state == ARMED) {
       if (!hide.active)
         hide.t_on = g_now;
@@ -1048,8 +1051,10 @@ static void menu_step(void) {
     break;
   case RTL_MENU_LIVEAREA:
     /* you chose LiveArea: closing the game from there stays on LiveArea */
-    if (st.state == ARMED)
+    if (st.state == ARMED) {
       st.stay = 1;
+      st.stay_left = 0;
+    }
     log_line("PS menu: LiveArea (closing %s will stay on LiveArea)", st.trk.id);
     break;
   }
@@ -1152,6 +1157,7 @@ static void track(const Front *f) {
   st.trk_appid = f->appid;
   st.trk_in_front = 1;
   st.stay = 0;
+  st.stay_left = 0;
   st.t_left = 0;
   log_line("tracking %s pid=0x%X", st.trk.id, (unsigned)st.trk_pid);
 }
@@ -1264,9 +1270,14 @@ static void step(SceUInt64 t, const Front *f, const Input *in) {
       int in_front = (f->pid == st.trk_pid);
       if (in_front && f->appid)
         st.trk_appid = f->appid;
-      if (in_front && st.stay) { /* back in from LiveArea: closing it returns again */
-        st.stay = 0;
-        log_line("%s is back in front: closing it opens the launcher again", st.trk.id);
+      if (st.stay) {
+        if (!in_front) {
+          st.stay_left = 1; /* ignore stale foreground samples until LiveArea was seen */
+        } else if (st.stay_left) { /* back in from LiveArea: closing it returns again */
+          st.stay = 0;
+          st.stay_left = 0;
+          log_line("%s is back in front: closing it opens the launcher again", st.trk.id);
+        }
       }
       if (st.trk_in_front && !in_front)
         st.t_left = g_now;

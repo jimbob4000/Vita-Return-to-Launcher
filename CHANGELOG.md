@@ -5,6 +5,7 @@ One version covers the plugin and the app; it is set in `VERSION`.
 ## 1.2.1
 
 - **Fix:** the PS menu no longer closes when a Shell overlay such as VitaTuner's FPS HUD draws. The HUD is hidden while the menu is open and returns when it closes.
+- **Fix:** choosing LiveArea no longer loses its stay-on-LiveArea behavior because of a stale foreground reading during the transition. The plugin now waits until the game is observed off screen before treating a later return as a new foreground transition.
 
 ## 1.2.0
 
