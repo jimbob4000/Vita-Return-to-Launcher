@@ -6,11 +6,13 @@
 <meta name="color-scheme" content="dark">
 <title>PS menu theme designer - Return to Launcher</title>
 <meta name="description" content="Design a theme for Return to Launcher's PS menu on the PS Vita, in your browser.">
+<link rel="icon" href="icon.png">
+<link rel="apple-touch-icon" href="icon.png">
 <link rel="stylesheet" href="designer.css">
 </head>
 <body>
 <header>
-  <h1>PS menu theme designer <span>for <a href="https://github.com/jimbob4000/Vita-Return-to-Launcher">Return to Launcher</a></span></h1>
+  <h1><img src="icon.png" alt="" width="28" height="28">PS menu theme designer <span>for <a href="https://github.com/jimbob4000/Vita-Return-to-Launcher">Return to Launcher</a></span></h1>
   <div class="bar">
     <label class="inline">Start from <select id="preset"></select></label>
     <button id="open" type="button" title="A theme's .zip, as Download makes it, or its theme.ini and icons together">Open a theme…</button>
@@ -28,6 +30,7 @@
       <div id="mark" hidden></div>
       <div id="guide-x" hidden></div>
       <div id="guide-y" hidden></div>
+      <div id="band" hidden></div>
       <div id="stage-tools"><button id="undo2" type="button" disabled>Undo</button><button id="redo2" type="button" disabled>Redo</button></div>
     </div>
     <p id="status" role="status"></p>
@@ -39,7 +42,7 @@
       <input id="picture" type="file" accept="image/*" hidden>
     </div>
     <p id="languages"></p>
-    <p class="note">Click a part to choose it, drag it to move it, and drag its handles to resize it (Alt: both sides alike). Shapes and places are exactly the Vita's: this is its own drawing code. The font is your browser's, so text is a little different there. Nothing you open leaves your browser.</p>
+    <p class="note">Click a part to choose it, drag it to move it, and drag its handles to resize it (Alt: both sides alike). To move several parts together, drag a box around them from an empty place (or press Ctrl+A / ⌘A for all). Shapes and places are exactly the Vita's: this is its own drawing code. The font is your browser's, so text is a little different there. Nothing you open leaves your browser.</p>
     <details id="text-box">
       <summary>theme.ini</summary>
       <textarea id="ini" spellcheck="false" aria-label="theme.ini"></textarea>

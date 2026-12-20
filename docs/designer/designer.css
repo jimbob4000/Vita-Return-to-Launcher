@@ -8,6 +8,8 @@ body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.45 sys
 a { color: #7bb8ff; }
 header { display: flex; flex-wrap: wrap; gap: 10px 24px; align-items: center; justify-content: space-between;
   padding: 12px 20px; background: var(--panel); border-bottom: 1px solid var(--line); }
+h1 { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+header h1 img { height: 36px; width: 36px; border-radius: 8px; } /* as tall as the buttons beside it */
 header .opening { flex-basis: 100%; margin: 0; color: var(--soft); font-size: 13px; text-align: right; }
 h1 { font-size: 18px; margin: 0; font-weight: 650; }
 h1 span { font-weight: 400; color: var(--soft); font-size: 15px; }
@@ -27,6 +29,7 @@ main { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1
 #stage { position: relative; max-width: 960px; margin: 0 auto; line-height: 0; }
 #screen { width: 100%; height: auto; border-radius: 6px; background: #000; touch-action: none; cursor: default; }
 #mark { position: absolute; border: 1.5px dashed var(--accent); pointer-events: none; border-radius: 2px; }
+#band { position: absolute; border: 1px solid var(--accent); background: rgba(90, 160, 255, .15); pointer-events: none; }
 #mark > i { position: absolute; width: 9px; height: 9px; margin: -5px 0 0 -5px; background: #fff; border: 1.5px solid var(--accent); border-radius: 2px; }
 #mark .h-n, #mark .h-s { left: 50%; } #mark .h-e, #mark .h-w { top: 50%; }
 #mark .h-n, #mark .h-ne, #mark .h-nw { top: 0; } #mark .h-s, #mark .h-se, #mark .h-sw { top: 100%; }
@@ -74,6 +77,7 @@ h3:first-child { margin-top: 4px; }
   #stage { position: sticky; top: 0; z-index: 3; background: var(--bg); border: solid var(--bg); border-width: 8px 12px 44px; }
   #stage-tools { display: flex; gap: 8px; justify-content: flex-end; position: absolute; top: 100%; left: 0; right: 0; padding-top: 6px; line-height: normal; }
   #stage-tools button { padding: 6px 14px; }
+  #undo, #redo { display: none; } /* the pair under the preview stands in for them */
   #view > p, #view > details, #view-bar { margin: 10px 12px; }
   header .opening { text-align: left; }
   #mark > i { width: 13px; height: 13px; margin: -7px 0 0 -7px; }

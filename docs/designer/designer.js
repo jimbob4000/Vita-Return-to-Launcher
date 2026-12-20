@@ -159,7 +159,7 @@ function draw() {
     E.e_compose(focus);
     screen.putImageData(new ImageData(new Uint8ClampedArray(mem.buffer.slice(E.e_screen(), E.e_screen() + W * H * 4)), W, H), 0, 0);
     st.textContent = long ? "The Vita reads only the first 8 KB of theme.ini: use fewer or shorter texts."
-      : `This theme can be used. It takes ${E.e_used()}% of the room the Vita has for a menu.`;
+      : "The Vita can use this theme." + (E.e_used() >= 85 ? ` It is near the most a menu can hold (${E.e_used()}%): fewer or smaller parts would leave room.` : "");
     if (!long && num("panel|show")) { // a button half on the panel is likely a slip
       const P = rect(6), out = [0, 1, 2].map(rect).filter(b => b[2] > b[0]).filter(b => { const x = (b[0] + b[2]) / 2, y = (b[1] + b[3]) / 2, on = x >= P[0] && x <= P[2] && y >= P[1] && y <= P[3]; return on && (b[0] < P[0] || b[2] > P[2] || b[1] < P[1] || b[3] > P[3]); });
       if (out.length) st.textContent += ` ${out.length === 1 ? "A button goes" : "Buttons go"} past the panel's edge.`;
@@ -646,7 +646,7 @@ function step(from, to) {
 }
 
 // ---------------------------------------------------------------- moving parts in the preview
-let chosen = null, drag = null;
+let chosen = null, drag = null, group = null; // group: several parts chosen with a box, moved together
 const PARTS = [["hints", 5, "hints"], ["heading", 3, "heading"], ["game_icon", 4, "game_icon"], ["button.resume", 0, "buttons"],
   ["button.quit", 1, "buttons"], ["button.livearea", 2, "buttons"], ["line.1", 7, "lines"], ["line.2", 8, "lines"],
   ["line.3", 9, "lines"], ["line.4", 10, "lines"], ["panel", 6, "panel"]];
@@ -655,13 +655,23 @@ const moves = p => { // the section whose x and y move it
   if (p[0].startsWith("button.")) return get(`${p[0]}|x`) !== "-1" || get(`${p[0]}|y`) !== "-1" ? p[0] : "buttons";
   return p[0] === "panel" && is("panel|around", "buttons") ? "buttons" : p[0];
 };
+const union = rs => [Math.min(...rs.map(a => a[0])), Math.min(...rs.map(a => a[1])), Math.max(...rs.map(a => a[2])), Math.max(...rs.map(a => a[3]))];
+function groupRect() {
+  const rs = (group || []).map(partRect).filter(b => b[2] > b[0]);
+  return rs.length ? union(rs) : null;
+}
+function groupMoving() { // each section once
+  const seen = new Map();
+  for (const p of group) for (const m of moving(p)) seen.set(m[0], m);
+  return [...seen.values()];
+}
 function partRect(p) { // all three buttons when they move together
   if (p[0] === "panel" || moves(p) !== "buttons") return rect(p[1]);
   const r = [0, 1, 2].filter(k => moves(PARTS[3 + k]) === "buttons").map(rect);
   return [Math.min(...r.map(a => a[0])), Math.min(...r.map(a => a[1])), Math.max(...r.map(a => a[2])), Math.max(...r.map(a => a[3]))];
 }
 function mark() {
-  const m = $("mark"), r = chosen && usable ? partRect(chosen) : null, z = sizer(chosen);
+  const m = $("mark"), r = !usable ? null : group ? groupRect() : chosen ? partRect(chosen) : null, z = group ? null : sizer(chosen);
   m.hidden = !r || r[0] >= r[2];
   if (!m.children.length) for (const h of ALL) m.append(el("i", { className: "h-" + h }));
   for (const h of m.children) h.hidden = !z || !z.handles.includes(h.className.slice(2));
@@ -827,10 +837,21 @@ function setUpStage() {
       c.setPointerCapture(e.pointerId);
       return mark();
     }
+    const g = group && groupRect();
+    if (g && x >= g[0] && x < g[2] && y >= g[1] && y < g[3]) { // the group moves together
+      drag = { p: group[0], x, y, list: groupMoving(), r: g, many: true };
+      c.setPointerCapture(e.pointerId);
+      return;
+    }
     const p = partAt(x, y);
     chosen = p;
+    group = null;
     mark();
-    if (!p) return;
+    if (!p) { // a box across empty space chooses the parts in it
+      drag = { band: true, x, y };
+      c.setPointerCapture(e.pointerId);
+      return;
+    }
     if (p[1] < 3) { focus = p[1]; $("focus").value = focus; redraw(); }
     drag = { p, x, y, list: moving(p), r: partRect(p) };
     c.setPointerCapture(e.pointerId);
@@ -852,6 +873,13 @@ function setUpStage() {
       if (layout(writeIni(), lang) < 0) { state.set = was; layout(writeIni(), lang); return; } // as far as the Vita can draw it
       return change();
     }
+    if (drag.band) {
+      const b = [Math.min(x, drag.x), Math.min(y, drag.y), Math.max(x, drag.x), Math.max(y, drag.y)], m = $("band");
+      drag.b = b;
+      m.hidden = b[2] - b[0] < 4 && b[3] - b[1] < 4;
+      Object.assign(m.style, { left: b[0] / W * 100 + "%", top: b[1] / H * 100 + "%", width: (b[2] - b[0]) / W * 100 + "%", height: (b[3] - b[1]) / H * 100 + "%" });
+      return;
+    }
     let dx = x - drag.x, dy = y - drag.y;
     if (!drag.on && Math.hypot(dx, dy) < 4) return; // a click, not a drag
     dx = Math.max(-drag.r[0], Math.min(W - drag.r[2], dx)); // on the screen
@@ -867,6 +895,20 @@ function setUpStage() {
   };
   c.onpointerup = c.onpointercancel = () => {
     if (!drag) return;
+    if (drag.band) { // the parts whose middle is in the box
+      const b = drag.b;
+      drag = null;
+      $("band").hidden = true;
+      if (!b || !usable) return;
+      const inside = PARTS.filter(p => p[0] !== "panel" || num("panel|show")).filter(p => {
+        const q = rect(p[1]), x = (q[0] + q[2]) / 2, y = (q[1] + q[3]) / 2;
+        return q[2] > q[0] && x >= b[0] && x <= b[2] && y >= b[1] && y <= b[3];
+      });
+      if (inside.length > 1) { group = inside; chosen = null; say(`${inside.length} parts chosen: drag one to move them together, or use the arrow keys.`, true); }
+      else chosen = inside[0] || null;
+      return mark();
+    }
+    if (drag.many) { drag = null; $("guide-x").hidden = $("guide-y").hidden = true; return settle(); }
     const d = sections[drag.p[2]];
     drag = null;
     $("guide-x").hidden = $("guide-y").hidden = true;
@@ -875,11 +917,19 @@ function setUpStage() {
     settle();
   };
   c.onkeydown = e => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "a" && usable) { // everything shown
+      e.preventDefault();
+      group = PARTS.filter(p => p[0] !== "panel" || num("panel|show")).filter(p => { const q = rect(p[1]); return q[2] > q[0]; });
+      chosen = null;
+      return mark();
+    }
+    if (e.key === "Escape") { group = chosen = null; return mark(); }
     const d = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key];
-    if (!d || !chosen) return;
+    if (!d || !(chosen || group)) return;
     e.preventDefault();
-    const n = e.shiftKey ? 10 : 1, b = partRect(chosen);
-    moveBy(moving(chosen), Math.max(-b[0], Math.min(W - b[2], d[0] * n)), Math.max(-b[1], Math.min(H - b[3], d[1] * n)));
+    const n = e.shiftKey ? 10 : 1, b = group ? groupRect() : partRect(chosen);
+    if (!b) return;
+    moveBy(group ? groupMoving() : moving(chosen), Math.max(-b[0], Math.min(W - b[2], d[0] * n)), Math.max(-b[1], Math.min(H - b[3], d[1] * n)));
   };
 }
 
@@ -980,7 +1030,7 @@ async function usePreset(n) {
   for (const k of ["|author", "|version", "|name"]) delete state.set[k];
   for (const k of ["|author", "|version", "|name"]) if (keep[k] !== undefined) state.set[k] = keep[k];
   if (!state.set["|name"]) state.set["|name"] = "My theme";
-  chosen = null;
+  chosen = group = null;
 }
 async function start() {
   const r = await WebAssembly.instantiate(fromBase64(D.engine), { page: { text: drawText } });
