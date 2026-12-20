@@ -80,7 +80,11 @@ function set(id, v) {
   if (v === def) delete state.set[id];
   else state.set[id] = v;
 }
-const clean = s => s.replace(/[\r\n\t]+/g, " ").replace(/\s;/g, ",").trim(); // " ;" would start a comment
+const clean = s => { // " ;" would start a comment in theme.ini
+  const t = s.replace(/[\r\n\t]+/g, " ");
+  if (/\s;/.test(t)) setTimeout(() => say("A ; after a space starts a comment in theme.ini, so it is saved as a comma.", true), 0);
+  return t.replace(/\s;/g, ",").trim();
+};
 
 function writeIni() {
   const out = ["format=1"], done = new Set();
@@ -157,7 +161,7 @@ function draw() {
     st.textContent = long ? "The Vita reads only the first 8 KB of theme.ini: use fewer or shorter texts."
       : `This theme can be used. It takes ${E.e_used()}% of the room the Vita has for a menu.`;
   } else {
-    st.textContent = `The Vita can't use this theme: ${str(E.e_why())}. It would show its built-in menu.`;
+    st.textContent = `The Vita can't use this theme: ${str(E.e_why())}. It would show its built-in menu.` + (notice ? " " + notice : "");
   }
   if (notice && usable) say(notice, noticeOk);
   screen.canvas.style.opacity = usable ? 1 : 0.35;
@@ -183,10 +187,13 @@ function checkLanguages() {
     }
     layout(ini, lang); // the one shown again, for clicks
   }
-  p.className = bad.length || small.length ? "warn" : "";
-  p.textContent = !usable ? "" : bad.length ? `Can't be used in ${bad.join(", ")}: ${bad.why}. Pick one of them as the language to see it.`
-    : small.length ? `The buttons' text is made smaller to fit in: ${small.join(", ")}.`
-    : "The buttons' text fits in all 20 languages.";
+  const all = small.length === 20 && small.every(x => x.endsWith(small[0].slice(small[0].indexOf(" ("))));
+  const emoji = [...new Set(Object.entries(state.set).filter(([k]) => /\|text/.test(k)).flatMap(([, v]) => v.match(/[\u{1F000}-\u{1FFFF}\u{2600}-\u{27BF}\u{FE0F}]/gu) || []))];
+  p.className = bad.length || small.length || emoji.length ? "warn" : "";
+  p.textContent = (emoji.length ? `The Vita's font has no ${emoji.join(" ")}: it would show a blank instead. ` : "") + (!usable ? "" : bad.length ? `Can't be used in ${bad.join(", ")}: ${bad.why}. Pick one of them as the language to see it.`
+    : all ? `The buttons' text is made smaller to fit, in every language (to ${small[0].slice(small[0].indexOf("(") + 1, -1)}). Make the buttons wider, their text smaller, or let them fit their text (Width is).`
+    : small.length ? `The buttons' text is made smaller to fit in: ${small.join(", ")}. Wider buttons would give it room.`
+    : "The buttons' text fits in all 20 languages.");
 }
 
 // made-up game pictures
@@ -306,33 +313,66 @@ function control(k) {
   let ctl;
   if (k.type === BOOL) {
     const c = el("input", { type: "checkbox" });
-    c.onchange = () => { set(id, c.checked ? 1 : 0); if (id === "icons|show" && c.checked) standardIcons(false); change(); };
+    c.onchange = () => {
+      if (id === "panel|show" && c.checked && is("panel|around", "none") && num("panel|x") === 0 && num("panel|y") === 0 && num("panel|width") === W) {
+        const rs = [4, 0, 1, 2].map(rect).filter(b => b[2] > b[0]), hd = rect(3); // around what is shown; the heading's room is wider than its text
+        if (hd[2] > hd[0]) rs.push([rs.length ? Math.min(...rs.map(q => q[0])) : hd[0], hd[1], rs.length ? Math.max(...rs.map(q => q[2])) : hd[2], hd[3]]);
+        if (rs.length) {
+          const b = [Math.min(...rs.map(q => q[0])) - 28, Math.min(...rs.map(q => q[1])) - 24, Math.max(...rs.map(q => q[2])) + 28, Math.max(...rs.map(q => q[3])) + 24].map((v, i) => Math.max(0, Math.min(i % 2 ? H : W, Math.round(v))));
+          [["x", b[0]], ["y", b[1]], ["width", b[2] - b[0]], ["height", b[3] - b[1]]].forEach(([q, v]) => set(`panel|${q}`, v));
+          set("panel|radius", 12);
+        }
+      }
+      set(id, c.checked ? 1 : 0);
+      if (id === "icons|show" && c.checked) standardIcons(false);
+      change();
+    };
     refreshers.push(() => { c.checked = get(id) === "1"; });
     ctl = box(c);
   } else if (k.type === ENUM) {
     const c = el("select");
     for (const n of k.names.split("|")) if (n) c.append(new Option((CHOICE[id] || {})[n] || n[0].toUpperCase() + n.slice(1), n));
-    c.onchange = () => { set(id, c.value); change(); };
+    c.onchange = () => {
+      if (id === "buttons|direction") { // widths that suit the new direction
+        const across = c.value === "horizontal", w = num("buttons|width"), gap = num("buttons|gap");
+        if (across && w > 280) set("buttons|width", is("buttons|width_mode", "fixed") ? Math.floor((800 - 2 * gap) / 3) : 0);
+        if (across && num("buttons|padding") > 24) set("buttons|padding", 24);
+        if (!across && w < 200) set("buttons|width", 440);
+      }
+      set(id, c.value);
+      change();
+    };
     refreshers.push(() => { c.value = get(id); });
     ctl = box(c);
   } else if (k.type === COLOR) {
     const c = el("input", { type: "color" }), t = el("input", { type: "text", className: "hex", maxLength: 7, spellcheck: false }), kids = [c, t];
     t.setAttribute("aria-label", name + ", as #RRGGBB");
     c.oninput = () => { set(id, c.value.toUpperCase()); change(); };
-    t.onchange = () => {
+    const tryColour = final => {
       let v = t.value.trim();
       if (/^[0-9a-f]{3}([0-9a-f]{3})?$/i.test(v)) v = "#" + v;
       tx.fillStyle = "#010203"; // the browser knows colour names: "red", "teal"...
       tx.fillStyle = v;
       const ok = v && (tx.fillStyle !== "#010203" || v.toLowerCase() === "#010203") && /^#[0-9a-f]{6}$/i.test(tx.fillStyle);
-      t.classList.toggle("wrong", !ok);
-      t.title = ok ? "" : "Not a colour: try #FF8800, or a name such as orange";
-      if (ok) { set(id, tx.fillStyle.toUpperCase()); t.value = get(id); }
-      change();
+      if (final) { t.classList.toggle("wrong", !ok); t.title = ok ? "" : "Not a colour: try #FF8800, or a name such as orange"; }
+      if (ok) { set(id, tx.fillStyle.toUpperCase()); if (final) t.value = get(id); change(); }
+      else if (final) say(`“${t.value.trim()}” isn't a colour: try #FF8800, or a name such as orange.`);
     };
+    t.oninput = () => { t.classList.remove("wrong"); tryColour(false); };
+    t.onchange = () => tryColour(true);
+    t.onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); tryColour(true); } };
     if (k.hi) {
       const n = el("input", { type: "checkbox" }), l = el("label", { className: "inline" }, n, k.key === "icon" ? "Own" : "Use");
-      n.onchange = () => { set(id, n.checked ? (k.key === "icon" ? get(`${k.sec}|text`) : get(`${k.sec}|color`)) : "none"); change(); };
+      n.onchange = () => {
+        let v = "none";
+        if (n.checked && k.key === "icon") v = get(`${k.sec}|text`);
+        else if (n.checked) { // a shade of the colour above, so the change shows
+          const c = parseInt(get(`${k.sec}|color`).slice(1), 16), rgb = [c >> 16, (c >> 8) & 255, c & 255], light = rgb[0] * 0.3 + rgb[1] * 0.59 + rgb[2] * 0.11 > 128;
+          v = "#" + rgb.map(x => Math.round(light ? x * 0.45 : x + (255 - x) * 0.35).toString(16).padStart(2, "0")).join("").toUpperCase();
+        }
+        set(id, v);
+        change();
+      };
       refreshers.push(() => { const on = get(id) !== "none"; n.checked = on; c.hidden = t.hidden = !on; });
       kids.push(l);
     }
@@ -350,13 +390,13 @@ function control(k) {
     refreshers.push(() => { if (document.activeElement !== c) c.value = get(id); });
     ctl = box(c);
   } else {
-    const own = k.def === "-1" && k.lo >= 0; // -1: not given
+    const own = k.def === "-1"; // -1: not given (or off)
     const d = k.type === DEC ? 10 : 1, n = el("input", { type: "number", min: k.lo / d, max: k.hi / d, step: k.type === DEC ? 0.5 : 1 });
     const put = ["panel|x", "panel|y", "panel|width", "panel|height"].includes(id) ? setPanel : set;
     const limit = v => Math.max(k.lo / d, Math.min(k.hi / d, d === 1 ? Math.round(v) : Math.round(v * 10) / 10));
     n.onchange = () => { n.value === "" ? own && delete state.set[id] : put(id, limit(Number(n.value))); change(); };
     const kids = [n];
-    if (own) n.placeholder = "auto";
+    if (own) n.placeholder = k.key === "reach" ? "off" : "auto";
     else if (id !== "|version") {
       const r = el("input", { type: "range", min: n.min, max: n.max, step: n.step });
       r.setAttribute("aria-label", name);
@@ -410,6 +450,7 @@ function texts(sec, name, what) {
   add.append(new Option("Add a language…", ""));
   D.codes.forEach((c, i) => add.append(new Option(LANG_NAMES[i].replace(" (US)", ""), c)));
   add.onchange = () => { if (add.value) { state.set[`${sec}|text_${add.value}`] = ""; add.value = ""; change(); } };
+  if (sec === "heading") out.mine = () => !/^(game|paused|none)$/.test(get(id)) || D.codes.some(x => `${sec}|text_${x}` in state.set);
   out.push(row("Languages", box(add), out.mine));
   if (what) out.push(el("p", { className: "note", textContent: what }));
   return out;
@@ -486,7 +527,17 @@ function buildForm() {
   for (let n = 1; n <= 4; n++) {
     const s = `line.${n}`, c = el("input", { type: "checkbox" }), on = () => num(`${s}|width`) > 0 && num(`${s}|height`) > 0;
     c.onchange = () => {
-      const v = c.checked ? { x: 120, y: 100 + 80 * n, width: 720, height: 2 } : {};
+      let v = {};
+      if (c.checked) { // in a free band below the buttons (or above the heading), as wide as them
+        const rs = [0, 1, 2, 3, 4, 5, 7, 8, 9, 10].map(rect).filter(b => b[2] > b[0]), row = [0, 1, 2].map(rect).filter(b => b[2] > b[0]);
+        const x0 = row.length ? Math.min(...row.map(b => b[0])) : 120, x1 = row.length ? Math.max(...row.map(b => b[2])) : 840;
+        const free = y => y > 8 && y < H - 10 && rs.every(b => y + 2 < b[1] - 6 || y > b[3] + 6);
+        const below = row.length ? Math.max(...row.map(b => b[3])) : H / 2;
+        let y = [...Array(H).keys()].map(i => Math.round(below + 12 + i)).find(free);
+        if (y === undefined) y = [...Array(H).keys()].map(i => Math.round(below - i)).find(free) ?? 100 + 80 * n;
+        v = { x: x0, y, width: x1 - x0, height: 2 };
+        chosen = PARTS.find(q => q[0] === s);
+      }
       for (const k of keys) if (k.sec === s) delete state.set[k.id];
       for (const k in v) set(`${s}|${k}`, v[k]);
       change();
@@ -666,6 +717,7 @@ function moveBy(list, dx, dy) {
   state.set = before;
   layout(writeIni(), lang);
 }
+let touch = false; // fingers get more room around the handles
 const CURSOR = { n: "ns-resize", s: "ns-resize", e: "ew-resize", w: "ew-resize", ne: "nesw-resize", sw: "nesw-resize", nw: "nwse-resize", se: "nwse-resize" };
 const ALL = ["n", "s", "e", "w", "ne", "nw", "se", "sw"];
 // How a part can be resized: the handles it has and what a new box N (x0, y0, x1, y1) sets.
@@ -713,7 +765,7 @@ function sizer(p) {
   return null;
 }
 function edge(x, y) { // near a resize handle: [part, which ("n", "se", ...)]
-  const m = 6 * W / screen.canvas.getBoundingClientRect().width;
+  const m = (touch ? 14 : 6) * W / screen.canvas.getBoundingClientRect().width;
   for (const p of [chosen, PARTS[PARTS.length - 1]]) {
     const z = sizer(p);
     if (!z) continue;
@@ -727,6 +779,7 @@ function edge(x, y) { // near a resize handle: [part, which ("n", "se", ...)]
 function setUpStage() {
   const c = screen.canvas;
   c.onpointerdown = e => {
+    touch = e.pointerType === "touch";
     if (queued) draw(); // the places as drawn now, before a frame has shown them
     const [x, y] = at(e), hit = edge(x, y);
     if (hit) {
@@ -836,7 +889,7 @@ async function unzip(buf) { // [[path, bytes]]
     const how = v.getUint16(p + 10, true), size = v.getUint32(p + 20, true), full = v.getUint32(p + 24, true), nl = v.getUint16(p + 28, true);
     const at = v.getUint32(p + 42, true), path = dec.decode(u.slice(p + 46, p + 46 + nl));
     p += 46 + nl + v.getUint16(p + 30, true) + v.getUint16(p + 32, true);
-    if (path.endsWith("/") || path.startsWith("__MACOSX/") || full > 4 << 20 || !/(^|\/)(theme\.ini|icon_\w+\.png)$/i.test(path)) continue;
+    if (path.endsWith("/") || path.startsWith("__MACOSX/") || full > 4 << 20 || !/\.(ini|png)$/i.test(path)) continue;
     const from = at + 30 + v.getUint16(at + 26, true) + v.getUint16(at + 28, true), b = u.slice(from, from + size);
     if (how === 0) out.push([path, b]);
     else if (how === 8) out.push([path, new Uint8Array(await new Response(new Blob([b]).stream().pipeThrough(new DecompressionStream("deflate-raw"))).arrayBuffer())]);
@@ -856,15 +909,16 @@ async function open(list) {
     let files = [], folder = "";
     for (const f of list) {
       if (/\.zip$/i.test(f.name)) { files.push(...await unzip(await f.arrayBuffer())); folder = f.name.replace(/\.zip$/i, ""); }
-      else if (/^(theme\.ini|icon_\w+\.png)$/i.test(f.name)) files.push([f.name, new Uint8Array(await f.arrayBuffer())]);
+      else if (/\.(ini|png)$/i.test(f.name)) files.push([f.name, new Uint8Array(await f.arrayBuffer())]);
     }
-    const ini = files.find(([p]) => /(^|\/)theme\.ini$/i.test(p));
-    const dir = ini ? ini[0].slice(0, -9) : "", icons = ini ? {} : { ...state.icons };
+    const ini = files.find(([p]) => /(^|\/)theme\.ini$/i.test(p)) || files.find(([p]) => /\.ini$/i.test(p)); // "theme (1).ini" too
+    const dir = ini ? ini[0].slice(0, ini[0].lastIndexOf("/") + 1) : "", icons = ini ? {} : { ...state.icons };
     for (const n of ICONS) {
-      const i = files.find(([p]) => p.toLowerCase() === `${dir}icon_${n}.png`.toLowerCase());
+      const i = files.find(([p]) => p.toLowerCase().startsWith(dir.toLowerCase()) && new RegExp(`icon_${n}[^/]*\\.png$`, "i").test(p));
       if (i) icons[n] = await pictureOf(png(i[1]), 128);
     }
-    if (!ini && !files.length) throw new Error("There is no theme.ini in there. Open a theme's zip, or its theme.ini and icons together.");
+    if (!ini && !files.some(([p]) => /icon_(resume|quit|livearea)/i.test(p)))
+      throw new Error(files.some(([p]) => /\.png$/i.test(p)) ? "That's a picture, not a theme: to use it as a button's icon, choose it under Buttons' icons." : "There is no theme.ini in there. Open a theme's zip, or its theme.ini and icons together.");
     settle();
     state.icons = icons;
     if (ini) {

@@ -68,6 +68,10 @@ h3:first-child { margin-top: 4px; }
 @media (max-width: 960px) {
   body { display: block; height: auto; }
   main { display: block; }
-  #view { overflow: visible; padding: 12px; }
+  #view { display: contents; } /* so the preview can stay in sight while you scroll the settings */
+  #stage { position: sticky; top: 0; z-index: 3; background: var(--bg); padding: 8px 12px; }
+  #view > p, #view > details, #view-bar { margin: 10px 12px; }
+  header .opening { text-align: left; }
+  #mark > i { width: 13px; height: 13px; margin: -7px 0 0 -7px; }
   #settings { overflow: visible; border-left: 0; border-top: 1px solid var(--line); }
 }

@@ -176,7 +176,7 @@ static int md_layout(MdArt *a, const Theme *t, const char *title, const char *co
       if (t->btn.width_mode == TH_FIXED)
         bw[r] = md_max(t->btn.w, 16);
       else if (t->btn.width_mode == TH_EQUAL)
-        bw[r] = md_min(widest, MD_MAX_W) & ~1;
+        bw[r] = md_min((widest + 1) & ~1, MD_MAX_W); /* even, and not narrower than the widest text */
       else
         bw[r] = md_min(md_max(need, t->btn.w), MD_MAX_W);
       if (t->item[r].w >= 0)
