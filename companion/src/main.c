@@ -25,6 +25,7 @@
 
 #include "applist.h"
 #include "lang.h"
+#include "preview.h"
 #include "settings.h"
 #include "taicfg.h"
 #include "themes.h"
@@ -1117,8 +1118,129 @@ static void draw_settings(void) {
   int hl = wrap_to(tr(help[k]), W - 68);
   for (int i = 0; i < hl && i < (why >= 0 ? 1 : 2); i++)
     text(34, hy + i * 26, C_GREY, SMALL_S, fit(wrapped[i], SMALL_S, W - 68));
-  const Hint h[] = {{B_LR, tr(S_CHANGE)}, {B_TRIANGLE, tr(S_RESET)}, {B_CIRCLE, tr(S_SAVE_CLOSE)}};
-  footer(NULL, h, 3);
+  /* Cross on the PS menu's row opens the list of themes */
+  const Hint h[] = {{B_CROSS, tr(S_SELECT)}, {B_LR, tr(S_CHANGE)}, {B_TRIANGLE, tr(S_RESET)}, {B_CIRCLE, tr(S_SAVE_CLOSE)}};
+  footer(NULL, k == 5 ? h : h + 1, k == 5 ? 4 : 3);
+}
+
+/* ------------------------------------------------------------- the theme list */
+
+/* PS menu in games, as a list: the same choices as left and right go
+ * through, with a picture of the highlighted one. */
+#define LIST_W (W - PREVIEW_W - 18) /* the picture is at the right */
+static int tl_sel, tl_top, tl_preview;
+static vita2d_texture *tl_tex;
+static int tl_shown; /* the texture has the highlighted theme */
+
+static void draw_theme_list(void) {
+  header(tr(S_SET_PSMENU), NULL);
+  static const int menus[] = {S_OFF, S_PSMENU_FULL, S_PSMENU_MIN};
+  int rows = PM_THEMES + nthemes, on = pm_choice(edit.ps_menu, edit.ps_menu_theme, theme_names, nthemes);
+  for (int i = 0; i < ROWS && tl_top + i < rows; i++) {
+    int c = tl_top + i, y = LIST_Y + i * ROW_H, hl = c == tl_sel, bright = c == on || hl;
+    if (hl) {
+      vita2d_draw_rectangle(12, y, LIST_W - 24, ROW_H - 4, C_SEL);
+      vita2d_draw_rectangle(12, y, 5, ROW_H - 4, C_ACCENT);
+    } else if (c + 1 != tl_sel) {
+      vita2d_draw_rectangle(34, y + ROW_H - 2, LIST_W - 68, 1, C_LINE);
+    }
+    radio(34, y + 10, c == on, bright);
+    text(68, y + BASE, bright ? C_WHITE : C_OFF, TEXT_S,
+         fit(c < PM_THEMES ? tr(menus[c]) : theme_labels[c - PM_THEMES], TEXT_S, LIST_W - 68 - 24));
+  }
+  if (tl_sel != PM_OFF && tl_preview) {
+    int state = preview_state();
+    if (tl_shown)
+      vita2d_draw_texture(tl_tex, LIST_W, LIST_Y);
+    else
+      vita2d_draw_rectangle(LIST_W, LIST_Y, PREVIEW_W, PREVIEW_H, C_FOOT);
+    int y = LIST_Y + PREVIEW_H + 28;
+    if (tl_sel >= PM_THEMES) { /* its folder: two themes may have the same name */
+      text(LIST_W, y, C_GREY, SMALL_S, theme_names[tl_sel - PM_THEMES]);
+      y += 26;
+    }
+    if (state == PREVIEW_FAILED) {
+      int n = wrap_to(preview_why(), PREVIEW_W);
+      for (int i = 0; i < n && i < 3; i++)
+        text(LIST_W, y + i * 26, C_YELLOW, SMALL_S, fit(wrapped[i], SMALL_S, PREVIEW_W));
+    }
+  }
+  char left[64];
+  snprintf(left, sizeof(left), tr(S_N_OF_N), tl_sel + 1, rows);
+  const Hint h[] = {{B_CROSS, tr(S_SELECT)}, {B_CIRCLE, tr(S_BACK)}};
+  footer(left, h, 2);
+}
+
+static void tl_ask(void) {
+  char p[128];
+  tl_shown = 0;
+  if (tl_sel == PM_OFF)
+    return;
+  if (tl_sel < PM_THEMES) {
+    preview_ask(NULL, tl_sel == PM_MINIMAL ? "Minimal" : "Full");
+    return;
+  }
+  const char *name = theme_names[tl_sel - PM_THEMES];
+  theme_path(p, sizeof(p), name, 0);
+  preview_ask(exists(p) ? THEMES : "app0:themes", name);
+}
+
+/* Changes edit; the settings screen saves it. */
+static void theme_list(void) {
+  int enter = 1, rows = PM_THEMES + nthemes, asked = -1, still = 0;
+  sceAppUtilSystemParamGetInt(SCE_SYSTEM_PARAM_ID_ENTER_BUTTON, &enter);
+  tl_sel = pm_choice(edit.ps_menu, edit.ps_menu_theme, theme_names, nthemes);
+  if (tl_sel < 0)
+    tl_sel = PM_FULL;
+  tl_top = tl_sel >= ROWS ? tl_sel - ROWS + 1 : 0;
+  tl_shown = 0;
+  tl_tex = vita2d_create_empty_texture(PREVIEW_W, PREVIEW_H);
+  tl_preview = tl_tex && preview_start(lang_get(), enter == 0);
+  for (;;) {
+    unsigned b = read_pad();
+    int was = tl_sel;
+    if (b & SCE_CTRL_UP)
+      tl_sel = tl_sel > 0 ? tl_sel - 1 : rows - 1;
+    if (b & SCE_CTRL_DOWN)
+      tl_sel = tl_sel < rows - 1 ? tl_sel + 1 : 0;
+    if (b & (SCE_CTRL_LEFT | SCE_CTRL_LTRIGGER))
+      tl_sel = tl_sel < ROWS ? 0 : tl_sel - ROWS;
+    if (b & (SCE_CTRL_RIGHT | SCE_CTRL_RTRIGGER))
+      tl_sel = tl_sel + ROWS >= rows ? rows - 1 : tl_sel + ROWS;
+    if (tl_sel < tl_top)
+      tl_top = tl_sel;
+    if (tl_sel >= tl_top + ROWS)
+      tl_top = tl_sel - ROWS + 1;
+    if (b & SCE_CTRL_CROSS)
+      pm_set(tl_sel, theme_names, &edit.ps_menu, edit.ps_menu_theme);
+    if (b & SCE_CTRL_CIRCLE)
+      break;
+    /* not for every theme passed on the way: when the list stands still */
+    still = tl_sel == was ? still + 1 : 0;
+    if (tl_sel != was)
+      tl_shown = 0;
+    if (tl_preview && tl_sel != asked && (still >= 8 || asked < 0)) {
+      asked = tl_sel;
+      tl_ask();
+    }
+    if (tl_preview && !tl_shown && asked == tl_sel && tl_sel != PM_OFF && preview_state() == PREVIEW_READY) {
+      vita2d_wait_rendering_done();
+      unsigned stride = vita2d_texture_get_stride(tl_tex);
+      char *to = vita2d_texture_get_datap(tl_tex);
+      for (int y = 0; y < PREVIEW_H; y++)
+        memcpy(to + y * stride, preview_pixels() + y * PREVIEW_W, PREVIEW_W * 4);
+      tl_shown = 1;
+    }
+    frame_begin();
+    draw_theme_list();
+    frame_end();
+  }
+  preview_stop();
+  if (tl_tex) {
+    vita2d_wait_rendering_done();
+    vita2d_free_texture(tl_tex);
+  }
+  tl_tex = NULL;
 }
 
 static void settings_screen(void) {
@@ -1134,6 +1256,10 @@ static void settings_screen(void) {
       set_sel = (set_sel + 1) % NSET;
     int d = (b & SCE_CTRL_RIGHT) ? 1 : (b & SCE_CTRL_LEFT) ? -1 : 0;
     int big = (b & SCE_CTRL_RTRIGGER) ? 1 : (b & SCE_CTRL_LTRIGGER) ? -1 : 0;
+    if ((b & SCE_CTRL_CROSS) && set_order[set_sel] == 5) {
+      theme_list();
+      continue;
+    }
     if (b & SCE_CTRL_CROSS)
       d = 1;
     if (d || big) {

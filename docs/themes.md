@@ -12,11 +12,11 @@ themes/My theme/
 
 The folder's name may have letters, digits, spaces, `-`, `_` and `.`, at most 31 characters. `Full` and `Minimal` are the built-in themes.
 
-Choose a theme in the app (**Settings > PS menu in games**), or with `ps_menu_theme=<folder>` in `config.txt`. It is read each time a game starts, so to try a change, save `theme.ini` and start a game: no restart.
+Choose a theme in the app: in **Settings**, Cross on **PS menu in games** opens the list, with a picture of each theme. Or with `ps_menu_theme=<folder>` in `config.txt`. It is read each time a game starts, so to try a change, save `theme.ini` and start a game: no restart.
 
 The easiest start is a copy of one of the [example themes](../themes), under a new name. The app updates its own six, but never one that was changed.
 
-If a launcher's theme can't be used, the one you chose shows; if that can't, a built-in one does, and the log (**View log** in the app) says why.
+If a launcher's theme can't be used, the one you chose shows; if that can't, a built-in one does, and the log (**View log** in the app) says why. The app's list says it too, where the picture would be.
 
 ## theme.ini
 

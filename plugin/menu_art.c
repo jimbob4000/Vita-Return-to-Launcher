@@ -14,13 +14,18 @@
  * Every ScePvf function is looked up by taiGetModuleExportFunc and only
  * called if found. Work memory: one 1 MB block for the time it takes
  * (SceShell allowed 1 MB on hardware; 2.7 MB was refused). */
+/* The companion app includes this file too (ART_IN_APP, its src/preview.c),
+ * to show what a theme looks like: it brings its own font calls, log_line,
+ * rtlMenuLayer and so on. */
 #include <psp2/kernel/sysmem.h>
 #include <psp2/pvf.h>
+#ifndef ART_IN_APP
 #include <psp2/registrymgr.h>
 /* gcc turns some loops and initialisers into memset/memcpy calls; this
  * plugin has no C library, so they go to SceLibKernel's. */
 void *memset(void *d, int c, unsigned int n) { return sceClibMemset(d, c, n); }
 void *memcpy(void *d, const void *s, unsigned int n) { return sceClibMemcpy(d, s, n); }
+#endif
 
 #define PNG_MAX_W 128 /* icons are 128 x 128; the output area holds that */
 #define PNG_MAX_H 128
@@ -46,7 +51,9 @@ typedef struct {
 _Static_assert(ART_HEAP + ART_FILE + ART_WORK + ART_ICON + sizeof(ArtRest) <= ART_MEM, "the PS menu's work memory");
 _Static_assert(MD_WORK_BYTES <= ART_WORK && ART_BAND * ML_W * 4 <= ART_FILE, "the PS menu's work areas");
 #define ART_BOLD 6.0f /* made bold by the library: only where there is no bold face */
+#ifndef THEMES
 #define THEMES DIR "/themes"
+#endif
 
 /* the rows, top to bottom, by system language (registry
  * /CONFIG/SYSTEM/language). "game" though it may be an app: clearer. */
@@ -127,6 +134,7 @@ static struct {
   int found;
 } apvf;
 
+#ifndef ART_IN_APP
 static int art_find(uint32_t nid, void *out) {
   uintptr_t a = 0;
   if (taiGetModuleExportFunc("SceLibPvf", 0x68D59260, nid, &a) < 0 || !a)
@@ -155,6 +163,7 @@ static int art_pvf_lookup(void) {
   apvf.found = n;
   return n == 13;
 }
+#endif
 
 /* the font library's memory: a bump heap in the work block, reset per art */
 static char *art_heap;
@@ -418,7 +427,7 @@ static int art_icon(const char *id, unsigned char *file, unsigned char *work, ui
 static int art_button_icon(const char *theme, const char *what, unsigned char *file, unsigned char *work,
                            uint32_t *out, int S) {
   char path[128];
-  sceClibSnprintf(path, sizeof(path), THEMES "/%s/icon_%s.png", theme, what);
+  sceClibSnprintf(path, sizeof(path), "%s/%s/icon_%s.png", THEMES, theme, what);
   int w = 0, h = 0, r = art_png(path, file, work, &w, &h);
   if (r < 0)
     return r;
@@ -550,7 +559,7 @@ static int art_theme(const char *id, const char *name, const char *folder, unsig
  * be used. must: say so when there is none. */
 static int art_folder(const char *id, const char *name, int must, unsigned char *m, ArtRest *rest, int lang) {
   char path[96];
-  sceClibSnprintf(path, sizeof(path), THEMES "/%s/theme.ini", name);
+  sceClibSnprintf(path, sizeof(path), "%s/%s/theme.ini", THEMES, name);
   int n = read_text(path, rest->ini, TH_FILE_MAX), bad_line = 0;
   if (n < 0) {
     if (must)
@@ -565,6 +574,7 @@ static int art_folder(const char *id, const char *name, int must, unsigned char 
   return art_theme(id, name, name, m, rest, lang);
 }
 
+#ifndef ART_IN_APP
 /* Builds the art for `id` and hands it over. The first that can be used of:
  * the launcher's own theme (a folder named after `launcher`, "" for none
  * wanted), the one chosen (`theme`, "" for none), and the built-in ones,
@@ -597,3 +607,4 @@ static void menu_art(const char *id, int style, const char *theme, const char *l
   }
   sceKernelFreeMemBlock(mem);
 }
+#endif
