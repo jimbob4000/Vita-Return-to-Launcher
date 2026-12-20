@@ -3,6 +3,7 @@
 #include <string.h>
 #include <strings.h>
 #include "../../plugin/default_config.h"
+#include "themes.h"
 
 const char *const skip_names[] = {"UP", "DOWN", "LEFT", "RIGHT", "L", "R", "SELECT",
                                   "START", "TRIANGLE", "CIRCLE", "CROSS", "SQUARE", "NONE"};
@@ -13,8 +14,8 @@ const int lock_count = 3;
 
 static const char *const keys[] = {"enabled",       "launchers",       "autoboot",      "skip_button",
                                    "input_cancels", "return_delay_ms", "hide_livearea", "lockscreen",
-                                   "ps_menu"};
-#define NKEYS 9
+                                   "ps_menu",       "ps_menu_theme", "launcher_themes"};
+#define NKEYS 11
 
 int tid_ok(const char *s, size_t len) {
   if (len != 9)
@@ -104,6 +105,7 @@ void settings_parse(const char *buf, size_t n, Settings *s) {
   s->return_delay_ms = 1000;
   s->hide_livearea = 1;
   s->ps_menu = 1;
+  s->launcher_themes = 1;
   size_t p = 0;
   while (buf && p < n) {
     size_t e = p;
@@ -155,6 +157,14 @@ void settings_parse(const char *buf, size_t n, Settings *s) {
             s->lockscreen = i;
         break;
       case 8: s->ps_menu = (int)parse_uint(v, vl, 1) == 2 ? 2 : parse_uint(v, vl, 1) != 0; break;
+      case 10: s->launcher_themes = parse_uint(v, vl, 1) != 0; break;
+      case 9:
+        memset(s->ps_menu_theme, 0, sizeof(s->ps_menu_theme));
+        if (vl < sizeof(s->ps_menu_theme))
+          memcpy(s->ps_menu_theme, v, vl);
+        if (!theme_name_ok(s->ps_menu_theme)) /* as the plugin: none */
+          memset(s->ps_menu_theme, 0, sizeof(s->ps_menu_theme));
+        break;
       }
     }
     p = e + 1;
@@ -180,6 +190,8 @@ static size_t value_line(const Settings *s, int key, char *out, size_t cap) {
   case 6: snprintf(val, sizeof(val), "%d", s->hide_livearea ? 1 : 0); break;
   case 7: snprintf(val, sizeof(val), "%s", lock_names[s->lockscreen]); break;
   case 8: snprintf(val, sizeof(val), "%d", s->ps_menu == 2 ? 2 : s->ps_menu ? 1 : 0); break;
+  case 9: snprintf(val, sizeof(val), "%s", s->ps_menu_theme); break;
+  case 10: snprintf(val, sizeof(val), "%d", s->launcher_themes ? 1 : 0); break;
   }
   int r = snprintf(out, cap, "%s=%s", keys[key], val);
   return r < 0 || (size_t)r >= cap ? 0 : (size_t)r;

@@ -5,6 +5,7 @@
 #include <string.h>
 #include "../src/taicfg.h"
 #include "../src/settings.h"
+#include "../src/themes.h"
 #include "../src/applist.h"
 #include "../src/version.h"
 #include "../src/lang.h"
@@ -295,7 +296,7 @@ static void settings_tests(void) {
   wbuf[n] = 0;
   const char *want =
       "# my notes\nenabled=1\nlaunchers=RFCLAUDE1,HXLC00001,VITASHELL\nautoboot=RETROFLOW\n"
-      "skip_button=SELECT\nskip_lookback_ms=4000\nreturn_delay_ms=700\nunknown=5\ninput_cancels=0\nhide_livearea=1\nlockscreen=system\nps_menu=1\n";
+      "skip_button=SELECT\nskip_lookback_ms=4000\nreturn_delay_ms=700\nunknown=5\ninput_cancels=0\nhide_livearea=1\nlockscreen=system\nps_menu=1\nps_menu_theme=\nlauncher_themes=1\n";
   check("write: own lines changed, others kept, second launchers line merged, missing key added",
         strcmp(wbuf, want) == 0);
   if (strcmp(wbuf, want))
@@ -323,6 +324,78 @@ static void settings_tests(void) {
   }
   settings_parse("ps_menu=7\n", 10, &s);
   check("ps_menu=7 (unknown) -> on, as the plugin", s.ps_menu == 1);
+  /* 1.3.0: themes */
+  {
+    const char *c = "ps_menu_theme = My theme_2.0 # mine\n";
+    settings_parse(c, strlen(c), &s);
+    check("ps_menu_theme parsed", !strcmp(s.ps_menu_theme, "My theme_2.0"));
+    char ob[4096];
+    size_t on = settings_write(c, strlen(c), &s, ob, sizeof(ob) - 1);
+    ob[on] = 0;
+    check("ps_menu_theme written back", strstr(ob, "ps_menu_theme=My theme_2.0\n") == ob);
+    settings_parse("ps_menu_theme=../../app\n", 24, &s);
+    check("ps_menu_theme with a path -> none, as the plugin", !s.ps_menu_theme[0]);
+    settings_parse("ps_menu_theme=0123456789012345678901234567890123\n", 49, &s);
+    check("ps_menu_theme too long -> none, as the plugin", !s.ps_menu_theme[0]);
+
+    static const char names[3][32] = {"Blue", "RETROFLOW", "Tiles"};
+    int bad = 0, m;
+    char th[32];
+    for (int i = 0; i < PM_THEMES + 3; i++) { /* every choice, saved and read again, is the same choice */
+      pm_set(i, names, &m, th);
+      bad += pm_choice(m, th, names, 3) != i;
+    }
+    check("PS menu choices: each reads back as itself", bad == 0);
+    pm_set(PM_FULL, names, &m, th);
+    check("  Full: ps_menu=1, no theme", m == 1 && !th[0]);
+    pm_set(PM_THEMES + 2, names, &m, th);
+    check("  a theme: ps_menu=1 and its folder", m == 1 && !strcmp(th, "Tiles"));
+    check("  Full by name, as the plugin", pm_choice(2, "full", names, 3) == PM_FULL);
+    check("  a theme that isn't there", pm_choice(1, "Gone", names, 3) == -1);
+    check("  a theme in other capitals", pm_choice(1, "bLUE", names, 3) == PM_THEMES);
+
+    settings_parse(NULL, 0, &s);
+    check("launcher_themes: on by default", s.launcher_themes == 1);
+    settings_parse("launcher_themes=0\n", 18, &s);
+    on = settings_write("a=1\n", 4, &s, ob, sizeof(ob) - 1);
+    ob[on] = 0;
+    check("launcher_themes=0 parsed and written", s.launcher_themes == 0 && strstr(ob, "launcher_themes=0\n"));
+
+    char nm[48];
+    int v;
+    const char *ini = "format=1\nversion=12\nname=Ünser Thema\n";
+    theme_info(ini, strlen(ini), nm, sizeof(nm), &v);
+    check("theme.ini: name and version", !strcmp(nm, "Ünser Thema") && v == 12);
+    theme_info("", 0, nm, sizeof(nm), &v);
+    check("theme.ini without them: no name, version 0", !nm[0] && v == 0);
+
+    check("six example themes", theme_bundled_count() == 6);
+    for (int i = 0; i < theme_bundled_count(); i++) { /* make_shipped.py was run */
+      unsigned crc = 0;
+      v = -1;
+      for (int k = 0; k < THEME_FILES; k++) {
+        static char fb[THEME_FILE_MAX];
+        char p[200];
+        snprintf(p, sizeof(p), "../../themes/%s/%s", theme_bundled(i), theme_files[k]);
+        FILE *f = fopen(p, "rb");
+        if (!f)
+          continue;
+        size_t fn = fread(fb, 1, sizeof(fb), f);
+        fclose(f);
+        crc = theme_crc(crc, fb, fn);
+        if (!k)
+          theme_info(fb, fn, nm, sizeof(nm), &v);
+      }
+      check(theme_bundled(i), theme_is_newest(theme_bundled(i), v, crc) && !theme_outdated(theme_bundled(i), crc) &&
+                                  theme_is_bundled(theme_bundled(i)) && !strcmp(nm, theme_bundled(i)));
+    }
+    static const ThemeShipped old[] = {{"Aa", 1, 10}, {"Aa", 2, 11}, {"Aa", 3, 12}, {"Bb", 1, 20}};
+    check("an example theme in an older version is updated",
+          theme_outdated_in(old, 4, "aa", 10) && theme_outdated_in(old, 4, "Aa", 11));
+    check("  the newest, an edited one or another's is not",
+          !theme_outdated_in(old, 4, "Aa", 12) && !theme_outdated_in(old, 4, "Bb", 20) &&
+              !theme_outdated_in(old, 4, "Aa", 99) && !theme_outdated_in(old, 4, "Bb", 10));
+  }
   settings_parse("skip_button=BANANA\n", 19, &s);
   check("parse: unknown skip button -> UP (as the plugin)", s.skip == 0);
 

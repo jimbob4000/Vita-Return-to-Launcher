@@ -39,7 +39,9 @@ typedef struct {
 } ThLine;
 
 typedef struct {
-  int format;
+  int format, version; /* version: the theme's own, for whoever updates it */
+  int lang;            /* the system language text_xx is read for, -1: none */
+  int own[1 + TH_ITEMS]; /* the heading's and the buttons' text: how well text_xx matched */
   char name[48], author[48];
   struct { int source, color, color2, blur, overlay, overlay_opacity; } bg;
   struct { int show, around, x, y, w, h, pad, pad_top, pad_bottom, radius, fill, fill2, opacity, border, border_color, border_opacity; } panel;
@@ -56,7 +58,7 @@ typedef struct {
   struct { int x, y, w, h; char text[TH_TEXT]; } item[TH_ITEMS]; /* numbers: -1 not given */
 } Theme;
 
-enum { TK_INT, TK_DEC, TK_BOOL, TK_COLOR, TK_STR, TK_ENUM, TK_HEAD };
+enum { TK_INT, TK_DEC, TK_BOOL, TK_COLOR, TK_STR, TK_ENUM };
 typedef struct {
   const char *sec, *key;
   unsigned char type;
@@ -89,11 +91,10 @@ typedef struct {
   {s, "x", TK_INT, TH_AT(item[k].x), 0, 959, 0},                \
   {s, "y", TK_INT, TH_AT(item[k].y), 0, 543, 0},                \
   {s, "width", TK_INT, TH_AT(item[k].w), 16, 960, 0},           \
-  {s, "height", TK_INT, TH_AT(item[k].h), 16, 544, 0},          \
-  {s, "text", TK_STR, TH_AT(item[k].text), 0, TH_TEXT, 0}
-
+  {s, "height", TK_INT, TH_AT(item[k].h), 16, 544, 0}
 static const ThKey th_keys[] = {
     {"", "format", TK_INT, TH_AT(format), 0, 999, 0},
+    {"", "version", TK_INT, TH_AT(version), 0, 30000, 0},
     {"", "name", TK_STR, TH_AT(name), 0, 48, 0},
     {"", "author", TK_STR, TH_AT(author), 0, 48, 0},
     {"background", "source", TK_ENUM, TH_AT(bg.source), 0, 0, "game|color"},
@@ -118,7 +119,6 @@ static const ThKey th_keys[] = {
     {"panel", "border", TK_DEC, TH_AT(panel.border), 0, 200, 0},
     {"panel", "border_color", TK_COLOR, TH_AT(panel.border_color), 0, 0, 0},
     {"panel", "border_opacity", TK_INT, TH_AT(panel.border_opacity), 0, 100, 0},
-    {"heading", "text", TK_HEAD, TH_AT(head.mode), 0, TH_TEXT, 0},
     {"heading", "x", TK_INT, TH_AT(head.x), 0, 960, 0},
     {"heading", "y", TK_INT, TH_AT(head.y), 0, 544, 0},
     {"heading", "width", TK_INT, TH_AT(head.w), 40, 940, 0},
@@ -262,7 +262,54 @@ static void th_str(char *o, int room, const char *v, int n) {
   o[i] = 0;
 }
 
+/* text_xx, a text for one language: xx by system language number. */
+static const char *const th_langs[20] = {"ja", "en", "fr", "es", "de", "it",    "nl",    "pt",    "ru",    "ko",
+                                         "zh_tw", "zh_cn", "fi", "sv", "da", "no", "pl", "pt_br", "en_gb", "tr"};
+
+/* How well the code c suits language lang: 2 its own, 1 the language it is
+ * a variety of (en for en_gb, pt for pt_br), 0 another one, -1 no code. */
+static int th_lang_fits(const char *c, int n, int lang) {
+  for (int l = 0; l < 20; l++)
+    if (th_same(c, n, th_langs[l]))
+      return l == lang ? 2 : (l == 1 && lang == 18) || (l == 7 && lang == 17);
+  return -1;
+}
+
+/* The texts of the heading (which 0) and the buttons (1-3). A text_xx that
+ * suits the Vita's language comes before text, wherever they are in the
+ * file; with neither, the built-in text (in the Vita's language) stays. */
+static int th_text(Theme *t, int which, const char *k, int kl, const char *v, int vl) {
+  int fits = 0;
+  if (kl > 5 && th_same(k, 5, "text_")) {
+    fits = th_lang_fits(k + 5, kl - 5, t->lang);
+    if (fits < 0)
+      return 0;
+    if (!fits || !vl)
+      return 1;
+  } else if (!th_same(k, kl, "text"))
+    return 0;
+  if (fits < t->own[which])
+    return 1;
+  t->own[which] = fits;
+  if (which) {
+    th_str(t->item[which - 1].text, TH_TEXT, v, vl);
+    return 1;
+  }
+  t->head.mode = fits                                        ? TH_HEAD_OWN
+                 : !vl || th_same(v, vl, "none")             ? TH_HEAD_NONE
+                 : th_same(v, vl, "game")                    ? TH_HEAD_GAME
+                 : th_same(v, vl, "paused")                  ? TH_HEAD_PAUSED
+                                                             : TH_HEAD_OWN;
+  if (t->head.mode == TH_HEAD_OWN)
+    th_str(t->head.text, TH_TEXT, v, vl);
+  return 1;
+}
+
 static int th_set(Theme *t, const char *sec, int sl, const char *k, int kl, const char *v, int vl) {
+  static const char *const texts[1 + TH_ITEMS] = {"heading", "button.resume", "button.quit", "button.livearea"};
+  for (int i = 0; i <= TH_ITEMS; i++)
+    if (th_same(sec, sl, texts[i]) && th_text(t, i, k, kl, v, vl))
+      return 1;
   for (int i = 0; i < TH_NKEYS; i++) {
     const ThKey *d = &th_keys[i];
     if (!th_same(k, kl, d->key) || !th_same(sec, sl, d->sec))
@@ -293,18 +340,6 @@ static int th_set(Theme *t, const char *sec, int sl, const char *k, int kl, cons
       return th_color(v, vl, at);
     case TK_STR:
       th_str((char *)at, d->hi, v, vl);
-      return 1;
-    case TK_HEAD:
-      if (th_same(v, vl, "none") || !vl)
-        *at = TH_HEAD_NONE;
-      else if (th_same(v, vl, "game"))
-        *at = TH_HEAD_GAME;
-      else if (th_same(v, vl, "paused"))
-        *at = TH_HEAD_PAUSED;
-      else {
-        *at = TH_HEAD_OWN;
-        th_str(t->head.text, TH_TEXT, v, vl);
-      }
       return 1;
     default: { /* TK_ENUM */
       const char *p = d->names;
@@ -388,6 +423,7 @@ static int th_read(Theme *t, const char *s, int n, int *bad_line) {
 static void th_defaults(Theme *t) {
   for (unsigned i = 0; i < sizeof(*t); i++)
     ((volatile char *)t)[i] = 0;
+  t->lang = -1;
   t->bg.color2 = t->panel.fill2 = t->st[0].fill2 = t->st[1].fill2 = (int)TH_NONE;
   t->st[0].icon = t->st[1].icon = (int)TH_NONE;
   for (int k = 0; k < TH_ITEMS; k++)

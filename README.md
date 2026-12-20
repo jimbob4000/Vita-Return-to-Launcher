@@ -30,6 +30,8 @@ Requires HENkaku/taiHEN. Tested on firmware 3.65.
 
 Press PS in a game your launcher started: the game pauses and the menu opens on its picture. PS again resumes, holding PS still opens the quick menu, and after 30 s without input the game carries on. Turn it off with **PS menu in games**, or `ps_menu=0`. **Minimal** (`ps_menu=2`) shows the three choices in one row, with no game icon or name.
 
+Its look can be changed with themes: six come with the app, and you can [make your own](docs/themes.md).
+
 <p>
   <img src="docs/screenshots/ps_menu.jpg" width="49%" alt="The PS menu in a game">
   <img src="docs/screenshots/ps_menu_minimal.jpg" width="49%" alt="The minimal PS menu">
@@ -93,6 +95,8 @@ The app also works with a plugin installed by hand: it finds the lines under `*m
 | `return_delay_ms` | `1000` | Wait after you close a game before the launcher opens (0–30000) |
 | `hide_livearea` | `1` | Black screen instead of LiveArea while a game starts or closes, and a quiet start-up with autoboot (needs the kernel plugin) |
 | `ps_menu` | `1` | PS in a game your launcher started opens Resume / Quit / Go to LiveArea (needs the kernel plugin); `2`: the minimal style, one row with no game icon or name |
+| `ps_menu_theme` | empty | The PS menu's look: a [theme](docs/themes.md)'s folder. Empty: as `ps_menu` says |
+| `launcher_themes` | `1` | A launcher that brings its own theme uses it for the games it starts; `0`: your choice everywhere |
 | `lockscreen` | `system` | `boot`: skip the lock screen at start-up; `never`: also on wake. Applies after a restart |
 
 More detail: [plugin/README.md](plugin/README.md).

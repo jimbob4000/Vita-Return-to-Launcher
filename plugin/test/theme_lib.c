@@ -27,11 +27,15 @@ static const uint32_t *lib_row(int k, int y) {
 }
 
 /* built_in: 0 Full, 1 Minimal; then ini over it. The settings not understood. */
-int lib_theme(int built_in, const char *ini, int n, int *bad_line) {
+int lib_theme(int built_in, const char *ini, int n, int *bad_line, int lang) {
   built_in ? th_minimal(&theme) : th_defaults(&theme);
+  theme.lang = lang;
   return ini ? th_read(&theme, ini, n, bad_line) : 0;
 }
 const Theme *lib_get(void) { return &theme; }
+int lib_version(void) { return theme.version; }
+int lib_heading(const char **s) { *s = theme.head.text; return theme.head.mode; }
+const char *lib_item_text(int k) { return theme.item[k].text; }
 const char *lib_builtin_ini(int k) { return k ? th_minimal_ini : th_full_ini; }
 int lib_icons(int *size) { *size = theme.icons.size; return theme.icons.show; }
 int lib_game_icon(int *size, int *radius) { *size = theme.icon.size; *radius = theme.icon.radius; return theme.icon.show; }

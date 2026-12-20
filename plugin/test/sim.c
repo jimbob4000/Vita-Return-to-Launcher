@@ -933,6 +933,10 @@ int main(int argc, char **argv) {
   expect_int("  the launcher's own is looked for", strcmp(menu_art_launcher, "RFCLAUDE1"), 0);
   reset_with("launchers=RFCLAUDE1\nps_menu_theme= My theme_2.0 \n"); launch_from("RFCLAUDE1", "PCSE00053", 20, 3000); run(5000);
   expect_int("ps_menu_theme -> asked for", strcmp(menu_art_theme, "My theme_2.0"), 0);
+  expect_int("  after the launcher's own", strcmp(menu_art_launcher, "RFCLAUDE1"), 0);
+  reset_with("launchers=RFCLAUDE1\nps_menu_theme=Blue\nlauncher_themes=0\n"); launch_from("RFCLAUDE1", "PCSE00053", 20, 3000); run(5000);
+  expect_int("launcher_themes=0 -> the launcher's own is not looked for", menu_art_launcher[0], 0);
+  expect_int("  the theme chosen is", strcmp(menu_art_theme, "Blue"), 0);
   reset_with("launchers=RFCLAUDE1\nps_menu_theme=../../app\n");
   expect_int("ps_menu_theme with a path in it -> none", cfg.ps_menu_theme[0], 0);
   reset_with("launchers=RFCLAUDE1\nps_menu_theme=0123456789012345678901234567890123456789\n");

@@ -121,6 +121,7 @@ static struct {
   int hide_livearea; /* use return-to-launcher-hide-livearea.skprx if installed */
   int ps_menu;       /* its PS menu (1.5+) in games the launcher started; 2: minimal (1.2.0) */
   char ps_menu_theme[32]; /* 1.3.0: a folder in themes, or empty */
+  int launcher_themes;    /* 1.3.0: a launcher's own theme comes first */
   int lockscreen;    /* LS_SYSTEM, LS_BOOT, LS_NEVER (lockscreen.c), at start only */
 } cfg;
 
@@ -336,7 +337,9 @@ static void config_kv(const char *k, int kl, const char *v, int vl) {
     cfg.ps_menu_theme[0] = 0;
     if (th_name_ok(v, vl))
       th_str(cfg.ps_menu_theme, sizeof(cfg.ps_menu_theme), v, vl);
-  } else if (key_is(k, kl, "lockscreen"))
+  } else if (key_is(k, kl, "launcher_themes"))
+    cfg.launcher_themes = parse_uint(v, vl, 1) != 0;
+  else if (key_is(k, kl, "lockscreen"))
     cfg.lockscreen = ls_parse(v, vl);
 }
 
@@ -352,6 +355,7 @@ static int config_load(int verbose) {
   cfg.launch_window_ms = 8000;
   cfg.hide_livearea = 1;
   cfg.ps_menu = 1;
+  cfg.launcher_themes = 1;
   int n = read_text(CONFIG, buf, sizeof(buf));
   if (n < 0) {
     cfg.enabled = 0;
@@ -366,10 +370,11 @@ static int config_load(int verbose) {
   if (cfg.launch_window_ms > 15000)
     cfg.launch_window_ms = 15000;
   if (verbose) {
-    log_line("config: enabled=%d launchers=%d autoboot=%s skip=0x%X input_cancels=%d delay=%u lookback=%u window=%u hide=%d menu=%d theme=%s lockscreen=%s",
+    log_line("config: enabled=%d launchers=%d autoboot=%s skip=0x%X input_cancels=%d delay=%u lookback=%u window=%u hide=%d menu=%d theme=%s launcher_themes=%d lockscreen=%s",
              cfg.enabled, cfg.nlaunchers, cfg.autoboot.id[0] ? cfg.autoboot.id : "-",
              cfg.skip_button, cfg.input_cancels, cfg.return_delay_ms, cfg.skip_lookback_ms,
              cfg.launch_window_ms, cfg.hide_livearea, cfg.ps_menu, cfg.ps_menu_theme[0] ? cfg.ps_menu_theme : "-",
+             cfg.launcher_themes,
              cfg.lockscreen == LS_BOOT ? "boot" : cfg.lockscreen == LS_NEVER ? "never" : "system");
     for (int i = 0; i < cfg.nlaunchers; i++)
       log_line("config: launcher %s", cfg.launchers[i].id);
@@ -744,7 +749,7 @@ static struct {
   SceUID m_pid;       /* 1.5+: the game the PS menu is armed for, 0 = none */
   int m_showing;
   SceUID m_art;       /* 1.6+: the game whose art the menu has (1.3.0: its process, a theme is read at each start) */
-  int m_art_style;    /* 1.2.0: and in which style (1 minimal) */
+  int m_art_style;    /* 1.2.0: and in which style (1 minimal; 1.3.0: + 2 with launchers' themes) */
   char m_art_theme[32]; /* 1.3.0: and the theme asked for */
   int m_old_said;     /* 1.3.0: logged that the kernel plugin is too old for art */
   int m_off;          /* 1.11: told the kernel the menu is off (its screens go back) */
@@ -849,7 +854,7 @@ static void menu_art(const char *id, int style, const char *theme, const char *l
   (void)id;
   menu_art_style_drawn = style;
   sceClibMemcpy(menu_art_theme, theme, sizeof(menu_art_theme));
-  sceClibMemcpy(menu_art_launcher, launcher, sizeof(menu_art_launcher));
+  th_str(menu_art_launcher, sizeof(menu_art_launcher), launcher, (int)sceClibStrnlen(launcher, 9));
   rtlMenuLayer(RTL_MENU_LAYER_BUILTIN, 0, 0, NULL);
 }
 #endif
@@ -970,11 +975,12 @@ static void menu_step(void) {
   } else if (cfg.ps_menu) {
     hide.m_off = 0;
   }
-  int style = cfg.ps_menu == 2;
+  int style = (cfg.ps_menu == 2) + 2 * cfg.launcher_themes;
   if (want && hide.ver >= RTL_MENU_THEME_VER) {
     if (hide.m_art != want || hide.m_art_style != style ||
         sceClibStrncmp(hide.m_art_theme, cfg.ps_menu_theme, sizeof(hide.m_art_theme)) != 0) {
-      menu_art(st.trk.id, style, cfg.ps_menu_theme, st.ret_to.id); /* once each time a game starts (or the settings change) */
+      /* once each time a game starts (or the settings change) */
+      menu_art(st.trk.id, style & 1, cfg.ps_menu_theme, cfg.launcher_themes ? st.ret_to.id : "");
       hide.m_art = want;
       hide.m_art_style = style;
       sceClibMemcpy(hide.m_art_theme, cfg.ps_menu_theme, sizeof(hide.m_art_theme));

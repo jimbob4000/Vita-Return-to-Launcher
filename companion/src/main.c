@@ -20,12 +20,14 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <vita2d.h>
 
 #include "applist.h"
 #include "lang.h"
 #include "settings.h"
 #include "taicfg.h"
+#include "themes.h"
 #include "version.h"
 
 /* One version for the app and the plugin it carries: the VERSION file. */
@@ -39,6 +41,7 @@
 #define CONFIG     DATA_DIR "/config.txt"
 #define LOG_FILE   DATA_DIR "/log.txt"
 #define VER_FILE   DATA_DIR "/plugin.ver"
+#define THEMES     DATA_DIR "/themes"
 #define TEST_FLAG  DATA_DIR "/companion_test"
 #define TEST_DIR   DATA_DIR "/taitest"
 #define BUNDLED    "app0:return-to-launcher.suprx"
@@ -940,15 +943,122 @@ static void picker(int multi) {
   }
 }
 
+/* ------------------------------------------------------------- themes */
+
+/* The PS menu's themes: the folders in THEMES with a theme.ini, and the ones
+ * the app brings (copied there when chosen, if they are missing). */
+#define MAX_THEMES 64
+static char theme_names[MAX_THEMES][32];  /* folders */
+static char theme_labels[MAX_THEMES][48]; /* their name= */
+static int nthemes;
+
+static void theme_path(char *p, size_t cap, const char *name, int file) {
+  snprintf(p, cap, THEMES "/%s/%s", name, theme_files[file]);
+}
+
+static void add_theme(const char *name, int bundled) {
+  char p[128];
+  size_t n;
+  int version;
+  for (int i = 0; i < nthemes; i++)
+    if (strcasecmp(theme_names[i], name) == 0)
+      return;
+  if (nthemes == MAX_THEMES || !theme_name_ok(name))
+    return;
+  if (bundled)
+    snprintf(p, sizeof(p), "app0:themes/%s/theme.ini", name);
+  else
+    theme_path(p, sizeof(p), name, 0);
+  char *ini = read_file(p, THEME_FILE_MAX, &n);
+  if (!ini)
+    return;
+  int at = nthemes++;
+  for (; at > 0 && strcasecmp(theme_names[at - 1], name) > 0; at--) { /* by folder name */
+    memcpy(theme_names[at], theme_names[at - 1], sizeof(theme_names[0]));
+    memcpy(theme_labels[at], theme_labels[at - 1], sizeof(theme_labels[0]));
+  }
+  snprintf(theme_names[at], sizeof(theme_names[0]), "%s", name);
+  theme_info(ini, n, theme_labels[at], sizeof(theme_labels[0]), &version);
+  if (!theme_labels[at][0])
+    snprintf(theme_labels[at], sizeof(theme_labels[0]), "%s", name);
+  free(ini);
+}
+
+static void load_themes(void) {
+  nthemes = 0;
+  SceUID d = sceIoDopen(THEMES);
+  if (d >= 0) {
+    SceIoDirent e;
+    memset(&e, 0, sizeof(e));
+    while (sceIoDread(d, &e) > 0) {
+      if (SCE_S_ISDIR(e.d_stat.st_mode))
+        add_theme(e.d_name, 0);
+      memset(&e, 0, sizeof(e));
+    }
+    sceIoDclose(d);
+  }
+  for (int i = 0; i < theme_bundled_count(); i++)
+    add_theme(theme_bundled(i), 1);
+}
+
+/* One of the launchers chosen brings a theme: a folder with its title ID. */
+static int launcher_theme(const Settings *s) {
+  for (int i = 0; i < s->nlaunchers; i++) {
+    char p[128];
+    theme_path(p, sizeof(p), s->launchers[i], 0);
+    if (exists(p))
+      return 1;
+  }
+  return 0;
+}
+
+/* Copies a theme the app brings to THEMES if it is missing, or there in an
+ * older version nobody edited. 1: nothing to do or done. */
+static int put_theme(const char *name) {
+  char p[128], from[128];
+  size_t n;
+  unsigned crc = 0;
+  theme_path(p, sizeof(p), name, 0);
+  if (exists(p)) {
+    for (int f = 0; f < THEME_FILES; f++) {
+      theme_path(p, sizeof(p), name, f);
+      char *b = read_file(p, THEME_FILE_MAX, &n);
+      if (b)
+        crc = theme_crc(crc, b, n);
+      free(b);
+    }
+    if (!theme_outdated(name, crc))
+      return 1;
+  }
+  sceIoMkdir(DATA_DIR, 0777);
+  sceIoMkdir(THEMES, 0777);
+  snprintf(p, sizeof(p), THEMES "/%s", name);
+  sceIoMkdir(p, 0777);
+  for (int f = THEME_FILES - 1; f >= 0; f--) { /* theme.ini last: without it there is no theme */
+    snprintf(from, sizeof(from), "app0:themes/%s/%s", name, theme_files[f]);
+    theme_path(p, sizeof(p), name, f);
+    char *b = read_file(from, THEME_FILE_MAX, &n);
+    int ok = b ? write_safe(p, b, n) : f > 0;
+    if (!b && f > 0)
+      sceIoRemove(p); /* an icon the new version has no more */
+    free(b);
+    if (!ok)
+      return 0;
+  }
+  return 1;
+}
+
 /* ------------------------------------------------------------- settings */
 
 static int set_sel; /* a row, top to bottom */
-#define NSET 7
+#define NSET 8
 /* Settings by what they act on: the plugin; after a game closes (wait,
- * skip button, touch); in games (black screen, PS menu); the lock screen.
+ * skip button, touch); in games (black screen, PS menu and its themes); the lock screen.
  * set_order: the setting on each row (the setting numbers are those of the
  * switch below). */
-static const int set_order[NSET] = {0, 3, 1, 2, 4, 5, 6};
+static const int set_order[NSET] = {0, 3, 1, 2, 4, 5, 7, 6};
+
+static int has_launcher; /* one of the launchers chosen brings a theme */
 
 /* why setting k does nothing as set (a text id), or -1 */
 static int set_idle(int k) {
@@ -956,10 +1066,14 @@ static int set_idle(int k) {
     return -1;
   if (!edit.enabled)
     return S_IDLE_OFF;
-  if ((k == 1 || k == 2 || k == 3 || k == 5) && !edit.nlaunchers)
+  if ((k == 1 || k == 2 || k == 3 || k == 5 || k == 7) && !edit.nlaunchers)
     return S_IDLE_NO_LAUNCHERS;
   if (k == 4 && !edit.nlaunchers && !edit.autoboot[0]) /* also quiets the start of the autoboot app */
     return S_IDLE_NO_APPS;
+  if (k == 7 && !edit.ps_menu)
+    return S_IDLE_NO_PSMENU;
+  if (k == 7 && !has_launcher)
+    return S_IDLE_NO_LTHEMES;
   return -1;
 }
 
@@ -972,10 +1086,16 @@ static void draw_settings(void) {
   snprintf(v[3], 64, "%u ms", edit.return_delay_ms);
   snprintf(v[4], 64, "%s", tr(edit.hide_livearea ? S_ON : S_OFF));
   static const int locks[] = {S_LOCK_SHOW, S_LOCK_SKIP_START, S_LOCK_NEVER};
-  snprintf(v[5], 64, "%s", tr(edit.ps_menu == 2 ? S_PSMENU_MIN : edit.ps_menu ? S_PSMENU_FULL : S_OFF));
+  static const int menus[] = {S_OFF, S_PSMENU_FULL, S_PSMENU_MIN};
+  int choice = pm_choice(edit.ps_menu, edit.ps_menu_theme, theme_names, nthemes);
+  if (choice < 0) /* a folder that isn't there */
+    snprintf(v[5], 64, tr(S_NOT_INSTALLED_PAREN), edit.ps_menu_theme);
+  else
+    snprintf(v[5], 64, "%s", choice >= PM_THEMES ? fit(theme_labels[choice - PM_THEMES], TEXT_S, W / 2) : tr(menus[choice]));
+  snprintf(v[7], 64, "%s", tr(edit.launcher_themes ? S_ON : S_OFF));
   snprintf(v[6], 64, "%s", tr(locks[edit.lockscreen]));
   static const int names[NSET] = {S_SET_PLUGIN, S_SET_SKIP, S_SET_INPUT, S_SET_WAIT,
-                                  S_SET_HIDE, S_SET_PSMENU, S_SET_LOCK};
+                                  S_SET_HIDE, S_SET_PSMENU, S_SET_LOCK, S_SET_LTHEMES};
   for (int i = 0; i < NSET; i++) {
     int k = set_order[i], y = LIST_Y + i * ROW_H, sel = i == set_sel;
     row_bg(i, set_sel);
@@ -987,7 +1107,7 @@ static void draw_settings(void) {
     text(W - 34 - vw, y + BASE, idle ? C_DIM : sel ? C_WHITE : C_GREY, TEXT_S, v[k]);
   }
   static const int help[NSET] = {S_HELP_PLUGIN, S_HELP_SKIP, S_HELP_INPUT, S_HELP_WAIT,
-                                 S_HELP_HIDE,   S_HELP_PSMENU, S_HELP_LOCK};
+                                 S_HELP_HIDE,   S_HELP_PSMENU, S_HELP_LOCK, S_HELP_LTHEMES};
   /* why it does nothing (if so), then the help: up to two lines in all */
   int k = set_order[set_sel], why = set_idle(k), hy = LIST_Y + NSET * ROW_H + 30;
   if (why >= 0) {
@@ -1004,6 +1124,8 @@ static void draw_settings(void) {
 static void settings_screen(void) {
   edit = saved;
   set_sel = 0;
+  load_themes();
+  has_launcher = launcher_theme(&saved);
   for (;;) {
     unsigned b = read_pad();
     if (b & SCE_CTRL_UP)
@@ -1025,7 +1147,15 @@ static void settings_screen(void) {
         break;
       }
       case 4: if (d) edit.hide_livearea = !edit.hide_livearea; break;
-      case 5: if (d) edit.ps_menu = (edit.ps_menu + d + 3) % 3; break; /* off, full, minimal */
+      case 5: /* off, full, minimal, the themes */
+        if (d) {
+          int count = PM_THEMES + nthemes, c = pm_choice(edit.ps_menu, edit.ps_menu_theme, theme_names, nthemes);
+          if (c < 0) /* a folder that isn't there */
+            c = d > 0 ? count - 1 : 0;
+          pm_set((c + d + count) % count, theme_names, &edit.ps_menu, edit.ps_menu_theme);
+        }
+        break;
+      case 7: if (d) edit.launcher_themes = !edit.launcher_themes; break;
       case 6: if (d) edit.lockscreen = (edit.lockscreen + d + lock_count) % lock_count; break;
       }
     }
@@ -1039,10 +1169,18 @@ static void settings_screen(void) {
       edit.hide_livearea = d.hide_livearea;
       edit.lockscreen = d.lockscreen;
       edit.ps_menu = d.ps_menu;
+      edit.launcher_themes = d.launcher_themes;
+      memcpy(edit.ps_menu_theme, d.ps_menu_theme, sizeof(edit.ps_menu_theme));
     }
     if (b & SCE_CTRL_CIRCLE) {
       if (memcmp(&edit, &saved, sizeof(edit)) != 0) {
         int lock = edit.lockscreen != saved.lockscreen;
+        if (theme_is_bundled(edit.ps_menu_theme) && !put_theme(edit.ps_menu_theme)) {
+          char m[300], p[128];
+          theme_path(p, sizeof(p), edit.ps_menu_theme, 0);
+          snprintf(m, sizeof(m), tr(S_WRITE_FAIL), p);
+          dialog(draw_settings, m, 0);
+        }
         int ok = save_settings(&edit);
         if (ok && lock && st.nolockscreen)
           dialog(draw_settings, tr(S_SAVED_NOLOCK), 0);
@@ -1136,9 +1274,15 @@ static int copy_file(const char *bundled, const char *path) {
   return ok;
 }
 
-/* Writes the plugin and, if wanted, the kernel plugin; 1 on success. */
+/* Writes the plugin and, if wanted, the kernel plugin; 1 on success. Then
+ * the example themes (one that can't be written is tried again, and said,
+ * when it is chosen). */
 static int copy_plugins(void) {
-  return copy_file(BUNDLED, plugin_path) && (!k_wanted() || copy_file(BUNDLED_K, kplugin_path));
+  if (!copy_file(BUNDLED, plugin_path) || (k_wanted() && !copy_file(BUNDLED_K, kplugin_path)))
+    return 0;
+  for (int i = 0; i < theme_bundled_count(); i++)
+    put_theme(theme_bundled(i));
+  return 1;
 }
 
 enum { T_MAIN = 1, T_KERNEL = 2 };

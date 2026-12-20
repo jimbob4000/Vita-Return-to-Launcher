@@ -65,6 +65,8 @@ If there is no config.txt, the plugin writes one: a short guide to each setting 
 | `return_delay_ms` | `1000` | Wait after a game is closed from LiveArea (0–30000). At least 1500 when the game ended by itself |
 | `hide_livearea` | `1` | Black screen instead of LiveArea while a game starts or closes, and the quiet start-up with autoboot, if the kernel plugin is installed |
 | `ps_menu` | `1` | The PS menu in games your launcher started, if the kernel plugin is installed; `2`: minimal (one row, no icon or name; kernel plugin 1.2.0) |
+| `ps_menu_theme` | empty | 1.3.0: a folder in `ux0:data/ReturnToLauncher/themes`; empty: as `ps_menu` says. See [themes](../docs/themes.md) |
+| `launcher_themes` | `1` | 1.3.0: the launcher's own theme (a folder named after its title ID) comes first, if there is one; `0`: never |
 | `lockscreen` | `system` | `system`, `boot` (skip it at start-up) or `never` (also on wake). Read at start-up only |
 | `skip_lookback_ms` | `5000` | How long before the close the skip button still counts |
 | `launch_window_ms` | `8000` | A game must appear this soon after the launcher exits (maximum 15000) |

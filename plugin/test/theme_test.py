@@ -125,6 +125,31 @@ bad, (r, w, _) = why("[buttons]\nwidth_mode=fixed\nwidth=60\n")
 ok("text too long for a fixed button: smaller, then cut", r == 0 and m.L.lib_label_size() == 126, (w, m.L.lib_label_size()))
 for s in ("[", "]", "[]", "=", "a=", "[button", "\xff\xfe", "[heading]\ntext=" + "ä" * 300, "x" * 9000):
     why(s)  # no crash
+# version= and text_xx
+m.theme(0, "format=1\nversion=7\n")
+ok("version=7 read", m.L.lib_version() == 7)
+m.L.lib_item_text.restype = T.C.c_char_p
+def heading():
+    s = T.C.c_char_p()
+    return m.L.lib_heading(T.C.byref(s)), s.value.decode()
+def quit_text(ini, lang):
+    bad = m.theme(0, ini, lang)
+    return m.L.lib_item_text(1).decode(), bad
+EN, FR, PT, BR, GB = 1, 2, 7, 17, 18
+two = "[button.quit]\ntext_fr=Retour\ntext_en=Back\n"
+for lang, want in ((EN, "Back"), (GB, "Back"), (FR, "Retour"), (3, ""), (-1, "")):
+    ok("text_en and text_fr, language %d" % lang, quit_text(two, lang) == (want, (0, 0)), quit_text(two, lang))
+for ini in ("[button.quit]\ntext=All\ntext_fr=Retour\n", "[button.quit]\ntext_fr=Retour\ntext=All\n"):
+    ok("text and text_fr, in any order", quit_text(ini, FR)[0] == "Retour" and quit_text(ini, EN)[0] == "All")
+for ini in ("[button.quit]\ntext_pt=A\ntext_pt_br=B\n", "[button.quit]\nTEXT_PT_BR=B\ntext_pt=A\n"):
+    ok("text_pt and text_pt_br", quit_text(ini, PT)[0] == "A" and quit_text(ini, BR)[0] == "B")
+ok("an empty text_fr is left out", quit_text("[button.quit]\ntext=All\ntext_fr=\n", FR)[0] == "All")
+ok("a language code that isn't one is counted", quit_text("[button.quit]\ntext_xx=A\n", FR) == ("", (1, 2)))
+ok("text_ only where there is a text", quit_text("[buttons]\ntext_fr=A\n", FR)[1] == (1, 2))
+m.theme(0, "[heading]\ntext=paused\ntext_fr=game\n", FR)
+ok("heading text_fr is words, never game or paused", heading() == (3, "game"), heading())
+m.theme(0, "[heading]\ntext=paused\ntext_fr=Pause\n", EN)
+ok("  another language: what text says", heading()[0] == 2, heading())
 for n in range(4000):  # rubbish never crashes; what is accepted is safe for the kernel plugin
     keys = ["x", "y", "width", "height", "gap", "padding", "radius", "border", "label", "label_position", "size", "text_size",
             "direction", "anchor", "width_mode", "align", "position", "show", "text_offset_x", "offset_y", "opacity", "around"]

@@ -4,10 +4,11 @@ One version covers the plugin and the app; it is set in `VERSION`.
 
 ## 1.3.0 (in development)
 
-- **PS menu themes:** a theme is a folder in `ux0:data/ReturnToLauncher/themes` with a `theme.ini` and, if it likes, icons for the buttons. It sets the background, a panel behind the menu, lines, the heading, the game's icon, the buttons (place, size, stacking, corners, and how they look highlighted or not), their icons and text, and the button hints. Choose one with `ps_menu_theme=<folder>`. It is read each time a game starts: no restart to try a change.
-- **Launchers can bring their own:** with no theme chosen and `ps_menu=1`, a folder named after the launcher's title ID is used for the games it starts.
+- **PS menu themes:** a theme is a folder in `ux0:data/ReturnToLauncher/themes` with a `theme.ini` and, if it likes, icons for the buttons. It sets the background, a panel behind the menu, lines, the heading, the game's icon, the buttons (place, size, stacking, corners, and how they look highlighted or not), their icons and text, and the button hints. Choose one in the app (**PS menu in games**) or with `ps_menu_theme=<folder>`. It is read each time a game starts: no restart to try a change.
+- **Launchers can bring their own:** a theme folder named after the launcher's title ID is used for the games it starts; other launchers use the theme you chose. **Use launcher themes** (`launcher_themes=0`) turns this off. `version` in `theme.ini` lets a launcher tell when its theme is older.
+- **A theme's own words** can be given for each language (`text_fr=`); without one, the built-in text shows.
 - **Full and Minimal** are now two built-in themes and look the same as before. A theme that can't be used gives way to them; the log says why.
-- Six example themes: List, Sidebar, Tiles, Blue, Band and Card.
+- Six example themes come with the app: Dark List, Purple Sidebar, Plum Tiles, Blue Gradient, Dark Band and Glass Card. Update plugin copies them, and updates them later unless you changed them. The guide is `docs/themes.md`.
 - Both plugins must be updated: with an older kernel plugin the PS menu shows in plain English.
 
 ## 1.2.1

@@ -24,6 +24,13 @@ cp ../plugin/build/return-to-launcher.suprx "$S/return-to-launcher.suprx"
 cp ../hide-livearea/build/return-to-launcher-hide-livearea.skprx "$S/return-to-launcher-hide-livearea.skprx"
 cp sce_sys/icon0.png "$S/sce_sys/"
 cp sce_sys/livearea/contents/* "$S/sce_sys/livearea/contents/"
+ARGS=()
+for f in ../themes/*/*; do # the example themes
+  f=${f#../}
+  mkdir -p "$S/$(dirname "$f")"
+  cp "../$f" "$S/$f"
+  ARGS+=(-a "$f=$f")
+done
 cd "$S"
 vita-mksfoex -s TITLE_ID=RTLCONFIG -s APP_VER=$SFO_VER "Return to Launcher" sce_sys/param.sfo
 rm -f ../ReturnToLauncher.vpk
@@ -34,5 +41,5 @@ vita-pack-vpk -s sce_sys/param.sfo -b eboot.bin \
   -a sce_sys/livearea/contents/bg.png=sce_sys/livearea/contents/bg.png \
   -a sce_sys/livearea/contents/startup.png=sce_sys/livearea/contents/startup.png \
   -a sce_sys/livearea/contents/template.xml=sce_sys/livearea/contents/template.xml \
-  ../ReturnToLauncher.vpk
+  "${ARGS[@]}" ../ReturnToLauncher.vpk
 echo "built build-vita/ReturnToLauncher.vpk ($V, APP_VER $SFO_VER)"

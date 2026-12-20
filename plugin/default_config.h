@@ -19,6 +19,10 @@ static const char DEFAULT_CONFIG[] =
 "# ps_menu           1 = PS in a game your launcher started shows Resume / Quit /\n"
 "#                   LiveArea instead of LiveArea (needs the same plugin)\n"
 "#                   2 = the same, minimal: one row, no game icon or name\n"
+"# ps_menu_theme     the look of that menu: a folder in ux0:data/ReturnToLauncher/\n"
+"#                   themes. Empty = as ps_menu says\n"
+"# launcher_themes   1 = a launcher that brings its own theme uses it for its games\n"
+"#                   (a folder with its title ID), 0 = your choice everywhere\n"
 "# lockscreen        system = as the Vita does, boot = skip it when the Vita\n"
 "#                   starts, never = skip it at start and on wake. Skipping it\n"
 "#                   skips the passcode too. Applies after a restart.\n"
@@ -31,5 +35,7 @@ static const char DEFAULT_CONFIG[] =
 "return_delay_ms=1000\n"
 "hide_livearea=1\n"
 "ps_menu=1\n"
+"ps_menu_theme=\n"
+"launcher_themes=1\n"
 "lockscreen=system\n";
 #endif

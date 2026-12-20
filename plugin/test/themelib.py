@@ -95,10 +95,10 @@ class Menu:
         self.L = lib or build()
         self.fn = text_fn(font, exact)
 
-    def theme(self, built_in=0, ini=None):
+    def theme(self, built_in=0, ini=None, lang=-1):
         bad = C.c_int(0)
         b = ini.encode("utf-8") if ini is not None else None
-        return self.L.lib_theme(built_in, b, len(b) if b else 0, C.byref(bad)), bad.value
+        return self.L.lib_theme(built_in, b, len(b) if b else 0, C.byref(bad), lang), bad.value
 
     def draw(self, title, texts, circle=0, icons=None):
         """icons: three RGBA images or None. (result, why, (L bytes, F bytes))"""

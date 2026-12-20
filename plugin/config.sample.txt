@@ -14,6 +14,10 @@
 # ps_menu           1 = PS in a game your launcher started shows Resume / Quit /
 #                   LiveArea instead of LiveArea (needs the same plugin)
 #                   2 = the same, minimal: one row, no game icon or name
+# ps_menu_theme     the look of that menu: a folder in ux0:data/ReturnToLauncher/
+#                   themes. Empty = as ps_menu says
+# launcher_themes   1 = a launcher that brings its own theme uses it for its games
+#                   (a folder with its title ID), 0 = your choice everywhere
 # lockscreen        system = as the Vita does, boot = skip it when the Vita
 #                   starts, never = skip it at start and on wake. Skipping it
 #                   skips the passcode too. Applies after a restart.
@@ -26,4 +30,6 @@ input_cancels=1
 return_delay_ms=1000
 hide_livearea=1
 ps_menu=1
+ps_menu_theme=
+launcher_themes=1
 lockscreen=system

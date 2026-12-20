@@ -546,9 +546,29 @@ static int art_theme(const char *id, const char *name, const char *folder, unsig
   return 0;
 }
 
-/* Builds the art for `id` and hands it over. style 1: Minimal, else Full,
- * unless there is a theme: `theme`, or if that is empty, one named after
- * the launcher (`launcher`, not with Minimal, which was chosen). */
+/* The theme in this folder for `id`: 0, or < 0 if there is none or it can't
+ * be used. must: say so when there is none. */
+static int art_folder(const char *id, const char *name, int must, unsigned char *m, ArtRest *rest, int lang) {
+  char path[96];
+  sceClibSnprintf(path, sizeof(path), THEMES "/%s/theme.ini", name);
+  int n = read_text(path, rest->ini, TH_FILE_MAX), bad_line = 0;
+  if (n < 0) {
+    if (must)
+      log_line("PS menu: no %s", path);
+    return -1;
+  }
+  th_defaults(&rest->theme);
+  rest->theme.lang = lang; /* for its text_xx */
+  int bad = th_read(&rest->theme, rest->ini, n, &bad_line);
+  if (bad)
+    log_line("PS menu: theme %s: %d setting(s) not understood, the first in line %d", name, bad, bad_line);
+  return art_theme(id, name, name, m, rest, lang);
+}
+
+/* Builds the art for `id` and hands it over. The first that can be used of:
+ * the launcher's own theme (a folder named after `launcher`, "" for none
+ * wanted), the one chosen (`theme`, "" for none), and the built-in ones,
+ * style 1 Minimal, else Full. */
 static void menu_art(const char *id, int style, const char *theme, const char *launcher) {
   int lang = 1;
   if (sceRegMgrGetKeyInt("/CONFIG/SYSTEM", "language", &lang) < 0 || lang < 0 || lang > 19)
@@ -562,22 +582,15 @@ static void menu_art(const char *id, int style, const char *theme, const char *l
     return;
   }
   ArtRest *rest = (ArtRest *)((unsigned char *)base + ART_HEAP + ART_FILE + ART_WORK + ART_ICON);
-  const char *name = theme[0] ? theme : style ? "" : launcher;
-  int done = -1;
-  if (name[0]) {
-    char path[96];
-    sceClibSnprintf(path, sizeof(path), THEMES "/%s/theme.ini", name);
-    int n = read_text(path, rest->ini, TH_FILE_MAX), bad_line = 0;
-    if (n >= 0) {
-      th_defaults(&rest->theme);
-      int bad = th_read(&rest->theme, rest->ini, n, &bad_line);
-      if (bad)
-        log_line("PS menu: theme %s: %d setting(s) not understood, the first in line %d", name, bad, bad_line);
-      done = art_theme(id, name, name, base, rest, lang);
-    } else if (theme[0]) {
-      log_line("PS menu: no %s", path);
-    }
+  if (th_same("Full", 4, theme) || th_same("Minimal", 7, theme)) { /* the built-in ones by name */
+    style = !th_same("Full", 4, theme);
+    theme = "";
   }
+  int done = -1;
+  if (launcher[0])
+    done = art_folder(id, launcher, 0, base, rest, lang);
+  if (done < 0 && theme[0])
+    done = art_folder(id, theme, 1, base, rest, lang);
   if (done < 0) {
     style ? th_minimal(&rest->theme) : th_defaults(&rest->theme);
     art_theme(id, style ? "Minimal" : "Full", NULL, base, rest, lang);
