@@ -152,10 +152,11 @@ const int *EXPORT(e_rect)(int k) {
   r[0] = r[1] = r[2] = r[3] = 0;
   if (k < 3)
     from = art.sc.hit[k];
-  else if (k == 3 && art.head.px && art.head.w) {
-    r[0] = art.head.x0;
+  else if (k == 3 && art.head.px && art.head.w) { /* the room it has, not only its text */
+    int w = theme.head.w, x = theme.head.x;
+    r[0] = theme.head.align == TH_LEFT ? x : theme.head.align == TH_CENTER ? x - w / 2 : x - w;
     r[1] = art.head.y;
-    r[2] = art.head.x1;
+    r[2] = r[0] + w;
     r[3] = art.head.y + art.head.sh;
   } else if (k == 4 && art.sc.icon[2]) {
     r[0] = art.sc.icon[0];
