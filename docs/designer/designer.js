@@ -178,13 +178,13 @@ function checkLanguages() {
   if (usable) {
     const labels = get("buttons|label") !== "none";
     for (let l = 0; l < 20; l++) {
-      if (layout(ini, l) < 0) bad.push(LANG_NAMES[l]);
+      if (layout(ini, l) < 0) { bad.push(LANG_NAMES[l]); bad.why = bad.why || str(E.e_why()); }
       else if (labels && E.e_label_size() < want) small.push(`${LANG_NAMES[l]} (${E.e_label_size() / 10})`);
     }
     layout(ini, lang); // the one shown again, for clicks
   }
   p.className = bad.length || small.length ? "warn" : "";
-  p.textContent = !usable ? "" : bad.length ? `Can't be used in: ${bad.join(", ")}.`
+  p.textContent = !usable ? "" : bad.length ? `Can't be used in ${bad.join(", ")}: ${bad.why}. Pick one of them as the language to see it.`
     : small.length ? `The buttons' text is made smaller to fit in: ${small.join(", ")}.`
     : "The buttons' text fits in all 20 languages.";
 }
@@ -280,6 +280,7 @@ const WHEN = id => { // is a setting of use now?
     if (k === "label_gap") return is("buttons|label_position", "below") && !is("buttons|label", "none");
     if (k === "width") return !is("buttons|width_mode", "fit");
   }
+  if (s.startsWith("button.") && ["x", "y", "width", "height"].includes(k)) return ["x", "y", "width", "height"].some(q => num(`${s}|${q}`) >= 0);
   if (s.startsWith("button") && k === "icon") return num("icons|show") && is("icons|tint", "color");
   if (k === "border_color" || k === "border_opacity") return bordered(s)();
   if (s.startsWith("line.")) return num(`${s}|width`) > 0 && num(`${s}|height`) > 0;
@@ -319,9 +320,14 @@ function control(k) {
     t.setAttribute("aria-label", name + ", as #RRGGBB");
     c.oninput = () => { set(id, c.value.toUpperCase()); change(); };
     t.onchange = () => {
-      let v = t.value.trim().replace(/^#?/, "#");
-      if (/^#[0-9a-f]{3}$/i.test(v)) v = "#" + [...v.slice(1)].map(x => x + x).join("");
-      if (/^#[0-9a-f]{6}$/i.test(v)) set(id, v.toUpperCase());
+      let v = t.value.trim();
+      if (/^[0-9a-f]{3}([0-9a-f]{3})?$/i.test(v)) v = "#" + v;
+      tx.fillStyle = "#010203"; // the browser knows colour names: "red", "teal"...
+      tx.fillStyle = v;
+      const ok = v && (tx.fillStyle !== "#010203" || v.toLowerCase() === "#010203") && /^#[0-9a-f]{6}$/i.test(tx.fillStyle);
+      t.classList.toggle("wrong", !ok);
+      t.title = ok ? "" : "Not a colour: try #FF8800, or a name such as orange";
+      if (ok) { set(id, tx.fillStyle.toUpperCase()); t.value = get(id); }
       change();
     };
     if (k.hi) {
@@ -330,24 +336,31 @@ function control(k) {
       refreshers.push(() => { const on = get(id) !== "none"; n.checked = on; c.hidden = t.hidden = !on; });
       kids.push(l);
     }
-    refreshers.push(() => { const v = get(id); if (v !== "none") { c.value = v.toLowerCase(); if (document.activeElement !== t) t.value = v; } });
+    t.onblur = () => { t.classList.remove("wrong"); t.value = get(id); };
+    refreshers.push(() => { const v = get(id); if (v !== "none") { c.value = v.toLowerCase(); if (document.activeElement !== t && !t.classList.contains("wrong")) t.value = v; } });
     ctl = box(...kids);
   } else if (k.type === STR) {
     const c = el("input", { type: "text", maxLength: 47 });
-    c.oninput = () => { set(id, clean(c.value)); change(); };
+    c.oninput = () => {
+      const was = get(id);
+      set(id, clean(c.value));
+      if (id === "|name" && (state.folder === tidy(was || "My theme") || state.folder === "My theme")) state.folder = tidy(get(id) || "My theme"); // the folder follows the name until you change it
+      change();
+    };
     refreshers.push(() => { if (document.activeElement !== c) c.value = get(id); });
     ctl = box(c);
   } else {
     const own = k.def === "-1" && k.lo >= 0; // -1: not given
     const d = k.type === DEC ? 10 : 1, n = el("input", { type: "number", min: k.lo / d, max: k.hi / d, step: k.type === DEC ? 0.5 : 1 });
+    const put = ["panel|x", "panel|y", "panel|width", "panel|height"].includes(id) ? setPanel : set;
     const limit = v => Math.max(k.lo / d, Math.min(k.hi / d, d === 1 ? Math.round(v) : Math.round(v * 10) / 10));
-    n.onchange = () => { n.value === "" ? own && delete state.set[id] : set(id, limit(Number(n.value))); change(); };
+    n.onchange = () => { n.value === "" ? own && delete state.set[id] : put(id, limit(Number(n.value))); change(); };
     const kids = [n];
     if (own) n.placeholder = "auto";
     else if (id !== "|version") {
       const r = el("input", { type: "range", min: n.min, max: n.max, step: n.step });
       r.setAttribute("aria-label", name);
-      r.oninput = () => { set(id, limit(Number(r.value))); change(); };
+      r.oninput = () => { put(id, limit(Number(r.value))); change(); };
       refreshers.push(() => { r.value = get(id); });
       kids.unshift(r);
     }
@@ -358,8 +371,9 @@ function control(k) {
 }
 
 // a text, and the same in other languages
+const own = {}; // a button's text chosen as own words, before any are typed
 function texts(sec, name, what) {
-  const id = `${sec}|text`, out = [], t = el("input", { type: "text", maxLength: 95, placeholder: sec === "heading" ? "Your words" : "The usual text, in each language" });
+  const id = `${sec}|text`, out = [], t = el("input", { type: "text", maxLength: 95, placeholder: sec === "heading" ? "Your words" : "Empty: the Vita's text, except in the languages below" });
   if (sec === "heading") {
     const c = el("select");
     for (const [v, n] of [["game", "The game's name"], ["paused", "“Game paused”"], ["own", "Your own words"], ["none", "Nothing"]]) c.append(new Option(n, v));
@@ -367,7 +381,21 @@ function texts(sec, name, what) {
     c.onchange = () => { set(id, c.value === "own" ? "Paused!" : c.value); change(); };
     refreshers.push(() => { c.value = kind(); });
     out.push(row("Show", box(c)), row("Words", box(t), () => kind() === "own"));
-  } else out.push(row(name, box(t)));
+  } else {
+    const c = el("select"), r = ["button.resume", "button.quit", "button.livearea"].indexOf(sec);
+    c.append(new Option("The Vita's text", "vita"), new Option("Your own words", "own"));
+    const has = () => !!get(id) || D.codes.some(x => `${sec}|text_${x}` in state.set);
+    c.onchange = () => {
+      for (const x of ["", ...D.codes.map(x => "_" + x)]) delete state.set[`${sec}|text${x}`];
+      own[sec] = c.value === "own";
+      if (own[sec]) set(id, D.texts[1][r]);
+      change();
+    };
+    const mine = () => own[sec] || has();
+    refreshers.push(() => { own[sec] = mine(); c.value = own[sec] ? "own" : "vita"; });
+    out.push(row(name, box(c)), row("Words", box(t), mine));
+    out.mine = mine;
+  }
   t.oninput = () => { set(id, clean(t.value) || (sec === "heading" ? "none" : "")); change(); };
   refreshers.push(() => { if (document.activeElement !== t) t.value = get(id); });
   for (const code of D.codes) {
@@ -376,13 +404,13 @@ function texts(sec, name, what) {
     const x = el("button", { type: "button", className: "small", textContent: "Remove" });
     x.onclick = () => { delete state.set[i]; change(); };
     refreshers.push(() => { if (document.activeElement !== f) f.value = get(i); });
-    out.push(row(n, box(f, x), () => i in state.set, `[${sec}] text_${code}`));
+    out.push(row(n, box(f, x), () => i in state.set && (!out.mine || out.mine()), `[${sec}] text_${code}`));
   }
   const add = el("select");
   add.append(new Option("Add a language…", ""));
   D.codes.forEach((c, i) => add.append(new Option(LANG_NAMES[i].replace(" (US)", ""), c)));
   add.onchange = () => { if (add.value) { state.set[`${sec}|text_${add.value}`] = ""; add.value = ""; change(); } };
-  out.push(row("Languages", box(add)));
+  out.push(row("Languages", box(add), out.mine));
   if (what) out.push(el("p", { className: "note", textContent: what }));
   return out;
 }
@@ -422,6 +450,7 @@ function buildForm() {
   const h3 = t => el("h3", { textContent: t });
   const folder = el("input", { type: "text", maxLength: 31 }), fnote = el("p", { className: "note" });
   folder.oninput = () => { state.folder = folder.value; change(); };
+  folder.onblur = () => { if (!folderOk(state.folder)) { state.folder = tidy(state.folder); change(); } };
   refreshers.push(() => {
     if (document.activeElement !== folder) folder.value = state.folder;
     const ok = folderOk(state.folder);
@@ -431,7 +460,10 @@ function buildForm() {
   });
   part("theme", "Theme", ...of(""), row("Folder", box(folder)), fnote);
   part("background", "Background", ...of("background"));
-  part("panel", "Panel behind the menu", ...of("panel"));
+  const fo = el("input", { type: "checkbox", checked: true });
+  fo.onchange = () => { follow = fo.checked; };
+  part("panel", "Panel behind the menu", ...of("panel"), row("Take along", el("label", { className: "inline" }, fo, "What's on it moves and stretches with it"), () => num("panel|show") && is("panel|around", "none")),
+    note("Drag the panel's edges in the preview to resize it; what's on it comes along.", () => num("panel|show") && is("panel|around", "none")));
   part("heading", "Heading", ...texts("heading"), ...of("heading"));
   part("game_icon", "Game's icon", ...of("game_icon"));
   part("buttons", "Buttons", ...of("buttons"));
@@ -455,13 +487,29 @@ function buildForm() {
   }
   part("lines", "Lines", ...lines);
   part("hints", "Button hints", ...of("hints"));
-  part("single", "Single buttons", ...[["resume", "Resume"], ["quit", "Quit"], ["livearea", "LiveArea"]].flatMap(([s, n]) =>
-    [h3(n), ...texts(`button.${s}`, "Text"), ...of(`button.${s}`)]),
-    el("p", { className: "note", textContent: "Left empty, the text is the Vita's own in all 20 languages, and the place comes from Buttons." }));
+  const B = [["resume", "Resume"], ["quit", "Quit"], ["livearea", "LiveArea"]];
+  part("words", "Buttons' text", ...B.flatMap(([s, n]) => [h3(n), ...texts(`button.${s}`, "Text")]),
+    el("p", { className: "note", textContent: "The Vita's text is in all 20 of its languages. Your own words show in every language, except those you give their own." }));
+  part("single", "Place a button on its own", ...B.flatMap(([s, n], k) => {
+    const sec = `button.${s}`, c = el("input", { type: "checkbox" }), placed = () => ["x", "y", "width", "height"].some(q => num(`${sec}|${q}`) >= 0);
+    c.onchange = () => {
+      const r = rect(k);
+      for (const q of ["x", "y", "width", "height"]) delete state.set[`${sec}|${q}`];
+      if (c.checked && r[2] > r[0]) [["x", r[0]], ["y", r[1]], ["width", r[2] - r[0]], ["height", r[3] - r[1]]].forEach(([q, v]) => set(`${sec}|${q}`, v));
+      change();
+    };
+    refreshers.push(() => { c.checked = placed(); });
+    return [h3(n), row("On its own", box(c)), ...of(sec)];
+  }), el("p", { className: "note", textContent: "A button on its own is taken out of the row and keeps its place and size: drag it anywhere in the preview. Untick to put it back." }));
   sections.theme.open = sections.buttons.open = true;
   form.onsubmit = e => e.preventDefault();
 }
+function note(text, when) { const n = el("p", { className: "note", textContent: text }); refreshers.push(() => { n.hidden = !when(); }); return n; }
 const refresh = () => refreshers.forEach(f => f());
+const tidy = s => { // a folder name the Vita can use
+  s = s.normalize("NFKD").replace(/[^A-Za-z0-9 ._-]/g, "").replace(/\s+/g, " ").trim().slice(0, 31).replace(/[. ]+$/, "").replace(/^\./, "");
+  return folderOk(s) ? s : s ? s + " theme" : "My theme";
+};
 const folderOk = s => /^[A-Za-z0-9 _-][A-Za-z0-9 ._-]{0,30}$/.test(s) && s === s.trim() && !/\.$/.test(s) && !/^(full|minimal)$/i.test(s);
 let notice = ""; // shown until the next change
 function say(t) { notice = t; $("status").className = "bad"; $("status").textContent = t; }
@@ -493,6 +541,7 @@ function remember() {
 }
 function step(from, to) {
   settle();
+  $("preset").value = ""; // no longer that theme
   if (!from.length) return;
   to.push(now);
   now = from.pop();
@@ -514,13 +563,15 @@ const moves = p => { // the section whose x and y move it
   return p[0] === "panel" && is("panel|around", "buttons") ? "buttons" : p[0];
 };
 function partRect(p) { // all three buttons when they move together
-  if (moves(p) !== "buttons") return rect(p[1]);
+  if (p[0] === "panel" || moves(p) !== "buttons") return rect(p[1]);
   const r = [0, 1, 2].filter(k => moves(PARTS[3 + k]) === "buttons").map(rect);
   return [Math.min(...r.map(a => a[0])), Math.min(...r.map(a => a[1])), Math.max(...r.map(a => a[2])), Math.max(...r.map(a => a[3]))];
 }
 function mark() {
-  const m = $("mark"), r = chosen && usable ? partRect(chosen) : null;
+  const m = $("mark"), r = chosen && usable ? partRect(chosen) : null, z = sizer(chosen);
   m.hidden = !r || r[0] >= r[2];
+  if (!m.children.length) for (const h of ALL) m.append(el("i", { className: "h-" + h }));
+  for (const h of m.children) h.hidden = !z || !z.handles.includes(h.className.slice(2));
   if (!m.hidden) Object.assign(m.style, { left: r[0] / W * 100 + "%", top: r[1] / H * 100 + "%", width: (r[2] - r[0]) / W * 100 + "%", height: (r[3] - r[1]) / H * 100 + "%" });
 }
 const at = e => { const b = screen.canvas.getBoundingClientRect(); return [(e.clientX - b.left) * W / b.width, (e.clientY - b.top) * H / b.height]; };
@@ -528,6 +579,58 @@ const partAt = (x, y) => usable ? PARTS.find(p => {
   const r = rect(p[1]), m = p[0].startsWith("line") ? 6 : 0; // lines are thin
   return r[2] > r[0] && x >= r[0] - m && x < r[2] + m && y >= r[1] - m && y < r[3] + m;
 }) || null : null;
+// Moving or resizing the panel ("anywhere") takes what is on it along: each
+// part keeps its gaps to the panel's sides. Parts with a width stretch with
+// it; others stay at the side they are near, or in the middle.
+let plan = null, follow = true;
+const A = { left: 0, center: 0.5, right: 1 };
+function panelPlan() {
+  const P = rect(6), ops = [], on = r => { const x = (r[0] + r[2]) / 2, y = (r[1] + r[3]) / 2; return r[2] > r[0] && x >= P[0] && x <= P[2] && y >= P[1] && y <= P[3]; };
+  const add = (sec, r, a, width, per) => ops.push({ sec, l: r[0], w: r[2] - r[0], a, width, per: per || 1, side: Math.abs((r[0] + r[2]) / 2 - (P[0] + P[2]) / 2) < 4 ? "c" : (r[0] + r[2]) / 2 < (P[0] + P[2]) / 2 ? "l" : "r" });
+  if (on(rect(3))) add("heading", rect(3), A[get("heading|align")], "heading|width");
+  const row = [0, 1, 2].filter(k => moves(PARTS[3 + k]) === "buttons").map(rect).filter(on);
+  if (row.length) {
+    const box = [Math.min(...row.map(b => b[0])), 0, Math.max(...row.map(b => b[2])), 0], fixed = is("buttons|width_mode", "fixed");
+    add("buttons", box, A[get("buttons|anchor")], fixed && "buttons|width", is("buttons|direction", "horizontal") ? row.length : 1);
+  }
+  for (let k = 0; k < 3; k++) if (moves(PARTS[3 + k]) !== "buttons" && on(rect(k))) add(PARTS[3 + k][0], rect(k), 0, num(`${PARTS[3 + k][0]}|width`) >= 0 && `${PARTS[3 + k][0]}|width`);
+  for (let n = 1; n <= 4; n++) if (on(rect(6 + n))) add(`line.${n}`, [num(`line.${n}|x`), 0, num(`line.${n}|x`) + num(`line.${n}|width`)], 0, `line.${n}|width`);
+  if (on(rect(4))) add("game_icon", rect(4), 0);
+  if (on(rect(5))) add("hints", rect(5), A[get("hints|align")]);
+  return { P, ops, base: { ...state.set }, made: null };
+}
+function applyPlan(pl, N) { // the panel to N (x0, y0, x1, y1): false if the Vita couldn't use that
+  const was = state.set, P = pl.P, dl = N[0] - P[0], dr = N[2] - P[2], dy = N[1] - P[1];
+  state.set = { ...pl.base };
+  const put = (id, v) => { const k = byId[id]; if (get(id) !== "-1") set(id, Math.round(Math.max(k.lo, Math.min(k.hi, v)))); };
+  for (const o of pl.ops) {
+    let l = o.l, w = o.w;
+    if (o.width) { // stretches
+      const k = byId[o.width], old = num(o.width), nw = Math.max(k.lo, Math.min(k.hi, Math.round(old + (dr - dl) / o.per)));
+      set(o.width, nw);
+      l += dl;
+      w += (nw - old) * o.per;
+    } else l += o.side === "l" ? dl : o.side === "r" ? dr : (dl + dr) / 2;
+    put(`${o.sec}|x`, num(`${o.sec}|x`) + (l + o.a * w) - (o.l + o.a * o.w));
+    put(`${o.sec}|y`, num(`${o.sec}|y`) + dy);
+  }
+  [["x", N[0]], ["y", N[1]], ["width", N[2] - N[0]], ["height", N[3] - N[1]]].forEach(([k, v]) => put(`panel|${k}`, v));
+  if (layout(writeIni(), lang) < 0 && pl.ok) { state.set = was; layout(writeIni(), lang); return false; }
+  pl.made = JSON.stringify(state.set);
+  return true;
+}
+// a panel setting from the form: through the plan while it lasts
+function setPanel(id, v) {
+  if (!follow || !num("panel|show") || !is("panel|around", "none") || !usable) return set(id, v);
+  if (!plan || plan.made !== JSON.stringify(state.set)) { plan = panelPlan(); plan.ok = true; }
+  const N = [...plan.P], k = id.split("|")[1];
+  if (k === "x") { N[2] += v - N[0]; N[0] = v; }
+  if (k === "y") { N[3] += v - N[1]; N[1] = v; }
+  if (k === "width") N[2] = N[0] + v;
+  if (k === "height") N[3] = N[1] + v;
+  applyPlan(plan, N);
+}
+
 function moving(p) { // what moves with a part: [section, x, y]; a panel takes what is on it along
   const s = new Set([moves(p)]);
   if (p[0] === "panel" && !s.has("buttons")) {
@@ -554,10 +657,78 @@ function moveBy(list, dx, dy) {
   state.set = before;
   layout(writeIni(), lang);
 }
+const CURSOR = { n: "ns-resize", s: "ns-resize", e: "ew-resize", w: "ew-resize", ne: "nesw-resize", sw: "nesw-resize", nw: "nwse-resize", se: "nwse-resize" };
+const ALL = ["n", "s", "e", "w", "ne", "nw", "se", "sw"];
+// How a part can be resized: the handles it has and what a new box N (x0, y0, x1, y1) sets.
+function sizer(p) {
+  if (!p || !usable) return null;
+  const sec = moves(p), put = (id, v) => { const k = byId[id]; set(id, Math.round(Math.max(k.lo, Math.min(k.hi, v)))); };
+  if (p[0] === "panel") {
+    if (!num("panel|show") || !is("panel|around", "none")) return null;
+    return { handles: ALL, min: 40, start() { plan = panelPlan(); plan.ok = true; },
+      apply(N) { if (follow) applyPlan(plan, N); else { const keep = plan.ops; plan.ops = []; applyPlan(plan, N); plan.ops = keep; } } };
+  }
+  if (sec === "heading") return { handles: ["e", "w"], apply(N, r) {
+    const w = Math.max(byId["heading|width"].lo, N[2] - N[0]), a = A[get("heading|align")];
+    const l = N[0] === r[0] ? N[0] : N[2] - w; // the side not dragged stays
+    put("heading|width", w);
+    put("heading|x", l + a * w);
+  } };
+  if (sec === "game_icon") return { handles: ["ne", "nw", "se", "sw"], square: true, apply(N, r, ed, bx, by) {
+    const k = byId["game_icon|size"], sz = Math.max(k.lo, Math.min(k.hi, Math.max(N[2] - N[0], N[3] - N[1])));
+    const x = bx ? (r[0] + r[2] - sz) / 2 : ed.includes("w") ? r[2] - sz : r[0];
+    const y = by ? (r[1] + r[3] - sz) / 2 : ed.includes("n") ? r[3] - sz : r[1];
+    put("game_icon|size", sz);
+    put("game_icon|x", x);
+    put("game_icon|y", y);
+  } };
+  if (sec.startsWith("line.")) return { handles: ["e", "w"], apply(N) { put(`${sec}|x`, N[0]); put(`${sec}|width`, N[2] - N[0]); } };
+  if (sec.startsWith("button.")) return { handles: ALL, apply(N) {
+    put(`${sec}|x`, N[0]); put(`${sec}|y`, N[1]); put(`${sec}|width`, N[2] - N[0]); put(`${sec}|height`, N[3] - N[1]);
+  } };
+  if (sec === "buttons") {
+    const fixed = !is("buttons|width_mode", "fit"), across = is("buttons|direction", "horizontal");
+    const row = [0, 1, 2].filter(k => moves(PARTS[3 + k]) === "buttons"), n = row.length || 1;
+    const drawn = row.length ? rect(row[0])[2] - rect(row[0])[0] : num("buttons|width"); // equal: at least the setting
+    return { handles: fixed ? ALL : ["n", "s"], apply(N, r) {
+      const w0 = drawn, h0 = num("buttons|height"), a = A[get("buttons|anchor")];
+      const dw = (N[2] - N[0]) - (r[2] - r[0]), dh = (N[3] - N[1]) - (r[3] - r[1]);
+      if (fixed) put("buttons|width", w0 + dw / (across ? n : 1));
+      put("buttons|height", h0 + dh / (across ? 1 : n));
+      const bw = r[2] - r[0], nw = bw + (num("buttons|width") - w0) * (across ? n : 1);
+      const l = N[0] === r[0] ? r[0] : N[2] === r[2] ? r[2] - nw : (r[0] + r[2] - nw) / 2; // the side not dragged stays
+      put("buttons|x", num("buttons|x") + (l + a * nw) - (r[0] + a * bw));
+      put("buttons|y", num("buttons|y") + N[1] - r[1]);
+    } };
+  }
+  return null;
+}
+function edge(x, y) { // near a resize handle: [part, which ("n", "se", ...)]
+  const m = 6 * W / screen.canvas.getBoundingClientRect().width;
+  for (const p of [chosen, PARTS[PARTS.length - 1]]) {
+    const z = sizer(p);
+    if (!z) continue;
+    const r = partRect(p);
+    if (r[2] <= r[0] || x < r[0] - m || x > r[2] + m || y < r[1] - m || y > r[3] + m) continue;
+    const v = Math.abs(y - r[1]) <= m ? "n" : Math.abs(y - r[3]) <= m ? "s" : "", h = Math.abs(x - r[0]) <= m ? "w" : Math.abs(x - r[2]) <= m ? "e" : "";
+    for (const ed of [v + h, v, h]) if (ed && z.handles.includes(ed)) return [p, ed];
+  }
+  return null;
+}
 function setUpStage() {
   const c = screen.canvas;
   c.onpointerdown = e => {
-    const [x, y] = at(e), p = partAt(x, y);
+    if (queued) draw(); // the places as drawn now, before a frame has shown them
+    const [x, y] = at(e), hit = edge(x, y);
+    if (hit) {
+      const [p, ed] = hit, z = sizer(p);
+      chosen = p;
+      if (z.start) z.start();
+      drag = { ed, x, y, p, z, resize: true, r: partRect(p), base: state.set };
+      c.setPointerCapture(e.pointerId);
+      return mark();
+    }
+    const p = partAt(x, y);
     chosen = p;
     mark();
     if (!p) return;
@@ -567,9 +738,25 @@ function setUpStage() {
   };
   c.onpointermove = e => {
     const [x, y] = at(e);
-    if (!drag) { c.style.cursor = partAt(x, y) ? "move" : "default"; return; }
+    if (!drag) { const hit = edge(x, y); c.style.cursor = hit ? CURSOR[hit[1]] : partAt(x, y) ? "move" : "default"; return; }
+    if (drag.resize) { // Alt: both sides alike
+      // a part in the middle of the screen stays there; Alt: both sides alike for any
+      const P = drag.r, N = [...P], dx = Math.round(x - drag.x), dy = Math.round(y - drag.y), ed = drag.ed, min = drag.z.min || 16;
+      const bx = e.altKey || Math.abs(P[0] + P[2] - W) <= 4, by = e.altKey;
+      if (ed.includes("w")) { N[0] = Math.min(P[0] + dx, P[2] - min); if (bx) N[2] = P[2] - (N[0] - P[0]); }
+      if (ed.includes("e")) { N[2] = Math.max(P[2] + dx, P[0] + min); if (bx) N[0] = P[0] - (N[2] - P[2]); }
+      if (ed.includes("n")) { N[1] = Math.min(P[1] + dy, P[3] - min); if (by) N[3] = P[3] - (N[1] - P[1]); }
+      if (ed.includes("s")) { N[3] = Math.max(P[3] + dy, P[1] + min); if (by) N[1] = P[1] - (N[3] - P[3]); }
+      const was = state.set;
+      if (drag.z.start) drag.z.apply(N, P, ed, bx, by); // the panel's plan starts from its own copy
+      else { state.set = { ...drag.base }; drag.z.apply(N, P, ed, bx, by); }
+      if (layout(writeIni(), lang) < 0) { state.set = was; layout(writeIni(), lang); return; } // as far as the Vita can draw it
+      return change();
+    }
     let dx = x - drag.x, dy = y - drag.y;
     if (!drag.on && Math.hypot(dx, dy) < 4) return; // a click, not a drag
+    dx = Math.max(-drag.r[0], Math.min(W - drag.r[2], dx)); // on the screen
+    dy = Math.max(-drag.r[1], Math.min(H - drag.r[3], dy));
     drag.on = true;
     const mx = (drag.r[0] + drag.r[2]) / 2, my = (drag.r[1] + drag.r[3]) / 2; // sticks to the middle of the screen
     const sx = Math.abs(mx + dx - W / 2) < 6, sy = Math.abs(my + dy - H / 2) < 6;
@@ -592,8 +779,8 @@ function setUpStage() {
     const d = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key];
     if (!d || !chosen) return;
     e.preventDefault();
-    const n = e.shiftKey ? 10 : 1;
-    moveBy(moving(chosen), d[0] * n, d[1] * n);
+    const n = e.shiftKey ? 10 : 1, b = partRect(chosen);
+    moveBy(moving(chosen), Math.max(-b[0], Math.min(W - b[2], d[0] * n)), Math.max(-b[1], Math.min(H - b[3], d[1] * n)));
   };
 }
 
@@ -648,11 +835,7 @@ async function unzip(buf) { // [[path, bytes]]
   return out;
 }
 function download() {
-  if (!folderOk(state.folder)) {
-    sections.theme.open = true;
-    sections.theme.scrollIntoView({ block: "nearest" });
-    return say("Give the theme's folder a name the Vita can use first (under Theme).");
-  }
+  if (!folderOk(state.folder)) { state.folder = tidy(state.folder); change(); }
   const f = [[`${state.folder}/theme.ini`, enc.encode(writeIni())]];
   if (num("icons|show")) for (const n of ICONS) if (state.icons[n]) f.push([`${state.folder}/icon_${n}.png`, state.icons[n].png]);
   const a = el("a", { href: URL.createObjectURL(zip(f)), download: state.folder + ".zip" });
@@ -692,9 +875,11 @@ async function open(list) {
 async function usePreset(n) {
   const t = D.themes[n - 2], icons = {};
   if (t) for (const i in t.icons) icons[i] = await pictureOf(png(fromBase64(t.icons[i])), 128);
-  state = { folder: "My theme", set: readIni(t ? t.ini : n === 1 ? str(E.e_builtin_ini(1)) : "").set, icons };
-  for (const k of ["|author", "|version"]) delete state.set[k];
-  state.set["|name"] = "My theme";
+  const keep = state.set || {}, folder = state.folder || "My theme"; // what you typed about your theme stays
+  state = { folder, set: readIni(t ? t.ini : n === 1 ? str(E.e_builtin_ini(1)) : "").set, icons };
+  for (const k of ["|author", "|version", "|name"]) delete state.set[k];
+  for (const k of ["|author", "|version", "|name"]) if (keep[k] !== undefined) state.set[k] = keep[k];
+  if (!state.set["|name"]) state.set["|name"] = "My theme";
   chosen = null;
 }
 async function start() {
@@ -725,7 +910,7 @@ async function start() {
   gamePicture("sunset");
 
   const pre = $("preset");
-  pre.append(new Option("", ""), new Option("Full (built in)", "0"), new Option("Minimal (built in)", "1"), ...D.themes.map((t, i) => new Option(t.name, i + 2)));
+  pre.append(new Option("Choose…", ""), new Option("Full (built in)", "0"), new Option("Minimal (built in)", "1"), ...D.themes.map((t, i) => new Option(t.name, i + 2)));
   pre.onchange = async () => { if (pre.value === "") return; settle(); await usePreset(Number(pre.value)); change(); };
   LANG_NAMES.forEach((n, i) => $("lang").append(new Option(n, i)));
   $("lang").value = lang;

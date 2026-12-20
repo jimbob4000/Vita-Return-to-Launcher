@@ -13,12 +13,13 @@
   <h1>PS menu theme designer <span>for <a href="https://github.com/jimbob4000/Vita-Return-to-Launcher">Return to Launcher</a></span></h1>
   <div class="bar">
     <label class="inline">Start from <select id="preset"></select></label>
-    <button id="open" type="button">Open…</button>
+    <button id="open" type="button" title="A theme's .zip, as Download makes it, or its theme.ini and icons together">Open a theme…</button>
     <input id="file" type="file" multiple accept=".zip,.ini,.png" hidden>
     <button id="undo" type="button" disabled>Undo</button>
     <button id="redo" type="button" disabled>Redo</button>
     <button id="save" type="button" class="main">Download</button>
   </div>
+  <p class="opening">To change a theme you have, open its <b>.zip</b> (as Download makes it), or its <b>theme.ini</b> and icons together. Or drop them on the page.</p>
 </header>
 <main>
   <section id="view" aria-label="Preview">
@@ -37,7 +38,7 @@
       <input id="picture" type="file" accept="image/*" hidden>
     </div>
     <p id="languages"></p>
-    <p class="note">Drag a part to move it. Shapes and places are exactly the Vita's: this is its own drawing code. The font is your browser's, so text is a little different there. Nothing you open leaves your browser.</p>
+    <p class="note">Click a part to choose it, drag it to move it, and drag its handles to resize it (Alt: both sides alike). Shapes and places are exactly the Vita's: this is its own drawing code. The font is your browser's, so text is a little different there. Nothing you open leaves your browser.</p>
     <details id="text-box">
       <summary>theme.ini</summary>
       <textarea id="ini" spellcheck="false" aria-label="theme.ini"></textarea>
