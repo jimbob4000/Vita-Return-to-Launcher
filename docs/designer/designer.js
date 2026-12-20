@@ -159,7 +159,7 @@ function draw() {
   } else {
     st.textContent = `The Vita can't use this theme: ${str(E.e_why())}. It would show its built-in menu.`;
   }
-  if (notice && usable) say(notice);
+  if (notice && usable) say(notice, noticeOk);
   screen.canvas.style.opacity = usable ? 1 : 0.35;
   if (document.activeElement !== $("ini")) $("ini").value = ini;
   mark();
@@ -416,13 +416,20 @@ function texts(sec, name, what) {
 }
 
 function iconRow(n, name) {
-  const i = el("img", { className: "pic", alt: "" }), f = el("input", { type: "file", accept: "image/*", hidden: true });
-  const b = el("button", { type: "button", className: "small", textContent: "Choose…" }), x = el("button", { type: "button", className: "small", textContent: "Remove" });
+  const i = el("img", { className: "pic", alt: "" }), f = el("input", { type: "file", accept: "image/png,image/jpeg,image/webp,image/gif,image/svg+xml", hidden: true });
+  const b = el("button", { type: "button", className: "small", textContent: "Choose…", title: "A square PNG with a see-through background works best" }), x = el("button", { type: "button", className: "small", textContent: "Remove" });
   b.setAttribute("aria-label", `Choose the ${name} icon`);
   x.setAttribute("aria-label", `Remove the ${name} icon`);
   b.onclick = () => f.click();
   f.onchange = async () => {
-    try { if (f.files[0]) state.icons = { ...state.icons, [n]: await pictureOf(f.files[0], 128) }; change(); }
+    try {
+      if (f.files[0]) {
+        const ic = await pictureOf(f.files[0], 128), big = await createImageBitmap(f.files[0]);
+        state.icons = { ...state.icons, [n]: ic };
+        change();
+        if (big.width > 128 || big.height > 128) say(`${name}'s icon was ${big.width} × ${big.height}: it is kept at ${ic.w} × ${ic.h}.`, true);
+      }
+    }
     catch { say("That file isn't a picture this browser can open."); }
     f.value = "";
   };
@@ -472,7 +479,9 @@ function buildForm() {
   again.onclick = () => { standardIcons(true); change(); };
   const ar = el("div", { className: "row" }, el("span"), box(again));
   refreshers.push(() => { ar.hidden = !num("icons|show"); });
-  part("icons", "Buttons' icons", ...of("icons"), iconRow("resume", "Resume"), iconRow("quit", "Quit"), iconRow("livearea", "LiveArea"), ar);
+  part("icons", "Buttons' icons", ...of("icons"), iconRow("resume", "Resume"), iconRow("quit", "Quit"), iconRow("livearea", "LiveArea"), ar,
+    note("Use square pictures with a see-through background. PNG is best; JPG, WebP, GIF and SVG open too, and are saved as PNG. A picture larger than 128 × 128 is made smaller, and is drawn at Size. A picture that isn't square keeps its shape.", () => num("icons|show")),
+    note("With Colours set to the theme's, only the shape counts: white on see-through is ideal, and it takes the button's icon colour (under Buttons' colours). With the icon's own, its colours show as they are; big, many-coloured icons take more of the Vita's room, shown under the preview.", () => num("icons|show")));
   const lines = [];
   for (let n = 1; n <= 4; n++) {
     const s = `line.${n}`, c = el("input", { type: "checkbox" }), on = () => num(`${s}|width`) > 0 && num(`${s}|height`) > 0;
@@ -511,8 +520,8 @@ const tidy = s => { // a folder name the Vita can use
   return folderOk(s) ? s : s ? s + " theme" : "My theme";
 };
 const folderOk = s => /^[A-Za-z0-9 _-][A-Za-z0-9 ._-]{0,30}$/.test(s) && s === s.trim() && !/\.$/.test(s) && !/^(full|minimal)$/i.test(s);
-let notice = ""; // shown until the next change
-function say(t) { notice = t; $("status").className = "bad"; $("status").textContent = t; }
+let notice = "", noticeOk = false; // shown until the next change
+function say(t, ok) { notice = t; noticeOk = !!ok; $("status").className = ok ? "" : "bad"; $("status").textContent = t; }
 
 // ---------------------------------------------------------------- undo, and the last theme kept in this browser
 const past = [], future = [];
