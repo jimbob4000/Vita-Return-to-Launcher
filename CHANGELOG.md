@@ -9,6 +9,8 @@ One version covers the plugin and the app; it is set in `VERSION`.
 - **A theme's own words** can be given for each language (`text_fr=`); without one, the built-in text shows.
 - **Full and Minimal** are now two built-in themes and look the same as before. A theme that can't be used gives way to them; the log says why.
 - Six example themes come with the app: Dark List, Purple Sidebar, Plum Tiles, Blue Gradient, Dark Band and Glass Card. Update plugin copies them, and updates them later unless you changed them. The guide is `docs/themes.md`.
+- **Theme designer** ([in your browser](https://jimbob4000.github.io/Vita-Return-to-Launcher/designer/)): every setting, with the menu drawn by the plugin's own code as you change it, in all 20 languages; drag parts to move them; download and open themes as zips. Its source is `docs/designer` and `designer/`.
+- The app lists themes by the name they show.
 - Both plugins must be updated: with an older kernel plugin the PS menu shows in plain English.
 
 ## 1.2.1

@@ -14,7 +14,9 @@ The folder's name may have letters, digits, spaces, `-`, `_` and `.`, at most 31
 
 Choose a theme in the app: in **Settings**, Cross on **PS menu in games** opens the list, with a picture of each theme. Or with `ps_menu_theme=<folder>` in `config.txt`. It is read each time a game starts, so to try a change, save `theme.ini` and start a game: no restart.
 
-The easiest start is a copy of one of the [example themes](../themes), under a new name. The app updates its own six, but never one that was changed.
+The **[theme designer](https://jimbob4000.github.io/Vita-Return-to-Launcher/designer/)** makes one in your browser: change the settings or drag the parts, see the menu as the Vita draws it in each of its languages, and download the folder as a zip. It opens a theme's zip to change it, too. Nothing leaves your browser. Its text uses your browser's font, so on the Vita text is a little different in width.
+
+Or start from a copy of one of the [example themes](../themes), under a new name. The app updates its own six, but never one that was changed.
 
 If a launcher's theme can't be used, the one you chose shows; if that can't, a built-in one does, and the log (**View log** in the app) says why. The app's list says it too, where the picture would be.
 

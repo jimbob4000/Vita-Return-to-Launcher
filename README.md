@@ -30,7 +30,7 @@ Requires HENkaku/taiHEN. Tested on firmware 3.65.
 
 Press PS in a game your launcher started: the game pauses and the menu opens on its picture. PS again resumes, holding PS still opens the quick menu, and after 30 s without input the game carries on. Turn it off with **PS menu in games**, or `ps_menu=0`. **Minimal** (`ps_menu=2`) shows the three choices in one row, with no game icon or name.
 
-Its look can be changed with themes: six come with the app, and you can [make your own](docs/themes.md).
+Its look can be changed with themes: six come with the app, and you can make your own with the [theme designer](https://jimbob4000.github.io/Vita-Return-to-Launcher/designer/) in your browser, or by hand ([guide](docs/themes.md)).
 
 <p>
   <img src="docs/screenshots/ps_menu.jpg" width="49%" alt="The PS menu in a game">

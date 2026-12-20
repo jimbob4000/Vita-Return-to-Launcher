@@ -398,28 +398,7 @@ static int art_icon(const char *id, unsigned char *file, unsigned char *work, ui
   int w = 0, h = 0, r = art_png(path, file, work, &w, &h);
   if (r < 0)
     return r;
-  const unsigned char *rgba = work + ART_WORK / 2;
-  if (radius > S / 2)
-    radius = S / 2;
-  const int R = radius * 8, far = S * 8 - R; /* in eighths of a pixel */
-  for (int y = 0; y < S; y++)
-    for (int x = 0; x < S; x++) {
-      unsigned in = 0, sum[4] = {0, 0, 0, 0}; /* 4 x 4 samples inside the corners */
-      for (int sy = 0; sy < 4; sy++)
-        for (int sx = 0; sx < 4; sx++) {
-          int u = (x * 4 + sx) * 2 + 1, v = (y * 4 + sy) * 2 + 1;
-          int dx = u < R ? u - R : u > far ? u - far : 0, dy = v < R ? v - R : v > far ? v - far : 0;
-          if (dx * dx + dy * dy > R * R)
-            continue;
-          const unsigned char *p = rgba + ((v * h / (S * 8)) * w + (u * w / (S * 8))) * 4;
-          in++;
-          for (int c = 0; c < 3; c++)
-            sum[c] += p[c] * (unsigned)p[3];
-          sum[3] += p[3];
-        }
-      unsigned a = sum[3] / 16;
-      icon[y * S + x] = in ? a << 24 | sum[2] / (16 * 255) << 16 | sum[1] / (16 * 255) << 8 | sum[0] / (16 * 255) : 0;
-    }
+  md_round_icon(work + ART_WORK / 2, w, h, icon, S, radius);
   return 0;
 }
 
@@ -431,23 +410,7 @@ static int art_button_icon(const char *theme, const char *what, unsigned char *f
   int w = 0, h = 0, r = art_png(path, file, work, &w, &h);
   if (r < 0)
     return r;
-  const unsigned char *rgba = work + ART_WORK / 2;
-  int m = w > h ? w : h;
-  for (int y = 0; y < S; y++)
-    for (int x = 0; x < S; x++) {
-      unsigned sum[4] = {0, 0, 0, 0};
-      for (int sy = 0; sy < 4; sy++)
-        for (int sx = 0; sx < 4; sx++) {
-          int u = ((x * 4 + sx) * 2 + 1) * m / (S * 8) - (m - w) / 2, v = ((y * 4 + sy) * 2 + 1) * m / (S * 8) - (m - h) / 2;
-          if (u < 0 || v < 0 || u >= w || v >= h)
-            continue;
-          const unsigned char *p = rgba + (v * w + u) * 4;
-          for (int c = 0; c < 3; c++)
-            sum[c] += p[c] * (unsigned)p[3];
-          sum[3] += p[3];
-        }
-      out[y * S + x] = sum[3] / 16 << 24 | sum[2] / (16 * 255) << 16 | sum[1] / (16 * 255) << 8 | sum[0] / (16 * 255);
-    }
+  md_button_icon(work + ART_WORK / 2, w, h, out, S);
   return 0;
 }
 

@@ -973,15 +973,20 @@ static void add_theme(const char *name, int bundled) {
   char *ini = read_file(p, THEME_FILE_MAX, &n);
   if (!ini)
     return;
+  char label[sizeof(theme_labels[0])];
+  theme_info(ini, n, label, sizeof(label), &version);
+  if (!label[0])
+    snprintf(label, sizeof(label), "%s", name);
   int at = nthemes++;
-  for (; at > 0 && strcasecmp(theme_names[at - 1], name) > 0; at--) { /* by folder name */
+  for (; at > 0; at--) { /* by the name shown, then the folder's */
+    int c = strcasecmp(theme_labels[at - 1], label);
+    if (c < 0 || (c == 0 && strcasecmp(theme_names[at - 1], name) < 0))
+      break;
     memcpy(theme_names[at], theme_names[at - 1], sizeof(theme_names[0]));
     memcpy(theme_labels[at], theme_labels[at - 1], sizeof(theme_labels[0]));
   }
   snprintf(theme_names[at], sizeof(theme_names[0]), "%s", name);
-  theme_info(ini, n, theme_labels[at], sizeof(theme_labels[0]), &version);
-  if (!theme_labels[at][0])
-    snprintf(theme_labels[at], sizeof(theme_labels[0]), "%s", name);
+  memcpy(theme_labels[at], label, sizeof(label));
   free(ini);
 }
 

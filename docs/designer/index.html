@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>PS menu theme designer - Return to Launcher</title>
+<meta name="description" content="Design a theme for Return to Launcher's PS menu on the PS Vita, in your browser.">
+<link rel="stylesheet" href="designer.css">
+</head>
+<body>
+<header>
+  <h1>PS menu theme designer <span>for <a href="https://github.com/jimbob4000/Vita-Return-to-Launcher">Return to Launcher</a></span></h1>
+  <div class="bar">
+    <label class="inline">Start from <select id="preset"></select></label>
+    <button id="open" type="button">Open…</button>
+    <input id="file" type="file" multiple accept=".zip,.ini,.png" hidden>
+    <button id="undo" type="button" disabled>Undo</button>
+    <button id="redo" type="button" disabled>Redo</button>
+    <button id="save" type="button" class="main">Download</button>
+  </div>
+</header>
+<main>
+  <section id="view" aria-label="Preview">
+    <div id="stage">
+      <canvas id="screen" width="960" height="544" tabindex="0" aria-label="The menu as on the Vita. Drag a part to move it; the arrow keys move the chosen part."></canvas>
+      <div id="mark" hidden></div>
+      <div id="guide-x" hidden></div>
+      <div id="guide-y" hidden></div>
+    </div>
+    <p id="status" role="status"></p>
+    <div class="bar" id="view-bar">
+      <label class="inline">Language <select id="lang"></select></label>
+      <label class="inline">Highlight <select id="focus"><option value="0">Resume</option><option value="1">Quit</option><option value="2">LiveArea</option></select></label>
+      <label class="inline">Game <select id="game"><option value="sunset">Sunset</option><option value="bright">Bright</option><option value="dark">Dark</option><option value="own">Your picture…</option></select></label>
+      <label class="inline">Game's name <input id="title" type="text" value="Game: The Adventure" maxlength="80"></label>
+      <input id="picture" type="file" accept="image/*" hidden>
+    </div>
+    <p id="languages"></p>
+    <p class="note">Drag a part to move it. Shapes and places are exactly the Vita's: this is its own drawing code. The font is your browser's, so text is a little different there. Nothing you open leaves your browser.</p>
+    <details id="text-box">
+      <summary>theme.ini</summary>
+      <textarea id="ini" spellcheck="false" aria-label="theme.ini"></textarea>
+    </details>
+    <details>
+      <summary>How to use it on the Vita</summary>
+      <ol>
+        <li><b>Download</b> the theme and unzip it. It is one folder.</li>
+        <li>Copy the folder to <code>ux0:data/ReturnToLauncher/themes/</code> on the Vita, with VitaShell for example.</li>
+        <li>Open <b>Return to Launcher</b>, then <b>Settings</b>, and press Cross on <b>PS menu in games</b> to choose it.</li>
+      </ol>
+      <p>For a launcher: name the folder after its title ID, and its games use the theme. More in the <a href="https://github.com/jimbob4000/Vita-Return-to-Launcher/blob/main/docs/themes.md">theme guide</a>.</p>
+    </details>
+  </section>
+  <form id="settings" aria-label="Settings" autocomplete="off"></form>
+</main>
+<div id="drop" hidden>Drop a theme here: a zip, or theme.ini and its icons</div>
+<noscript>The designer needs JavaScript.</noscript>
+<script src="data.js"></script>
+<script src="designer.js"></script>
+</body>
+</html>

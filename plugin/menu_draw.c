@@ -54,6 +54,53 @@ typedef struct {
   const char *why;                 /* md_layout < 0: the reason, for the log */
 } MdArt;
 
+/* ---- icons, from RGBA of w x h to what the menu takes: premultiplied */
+
+/* The game's: S x S with round corners. */
+static void md_round_icon(const unsigned char *rgba, int w, int h, uint32_t *icon, int S, int radius) {
+  if (radius > S / 2)
+    radius = S / 2;
+  const int R = radius * 8, far = S * 8 - R; /* in eighths of a pixel */
+  for (int y = 0; y < S; y++)
+    for (int x = 0; x < S; x++) {
+      unsigned in = 0, sum[4] = {0, 0, 0, 0}; /* 4 x 4 samples inside the corners */
+      for (int sy = 0; sy < 4; sy++)
+        for (int sx = 0; sx < 4; sx++) {
+          int u = (x * 4 + sx) * 2 + 1, v = (y * 4 + sy) * 2 + 1;
+          int dx = u < R ? u - R : u > far ? u - far : 0, dy = v < R ? v - R : v > far ? v - far : 0;
+          if (dx * dx + dy * dy > R * R)
+            continue;
+          const unsigned char *p = rgba + ((v * h / (S * 8)) * w + (u * w / (S * 8))) * 4;
+          in++;
+          for (int c = 0; c < 3; c++)
+            sum[c] += p[c] * (unsigned)p[3];
+          sum[3] += p[3];
+        }
+      unsigned a = sum[3] / 16;
+      icon[y * S + x] = in ? a << 24 | sum[2] / (16 * 255) << 16 | sum[1] / (16 * 255) << 8 | sum[0] / (16 * 255) : 0;
+    }
+}
+
+/* A button's: scaled to S x S, its shape kept. */
+static void md_button_icon(const unsigned char *rgba, int w, int h, uint32_t *out, int S) {
+  int m = w > h ? w : h;
+  for (int y = 0; y < S; y++)
+    for (int x = 0; x < S; x++) {
+      unsigned sum[4] = {0, 0, 0, 0};
+      for (int sy = 0; sy < 4; sy++)
+        for (int sx = 0; sx < 4; sx++) {
+          int u = ((x * 4 + sx) * 2 + 1) * m / (S * 8) - (m - w) / 2, v = ((y * 4 + sy) * 2 + 1) * m / (S * 8) - (m - h) / 2;
+          if (u < 0 || v < 0 || u >= w || v >= h)
+            continue;
+          const unsigned char *p = rgba + (v * w + u) * 4;
+          for (int c = 0; c < 3; c++)
+            sum[c] += p[c] * (unsigned)p[3];
+          sum[3] += p[3];
+        }
+      out[y * S + x] = sum[3] / 16 << 24 | sum[2] / (16 * 255) << 16 | sum[1] / (16 * 255) << 8 | sum[0] / (16 * 255);
+    }
+}
+
 /* ---- layout */
 
 /* puts a text's strip so that it starts (align 0), is centred (1) or ends (2) at x */
