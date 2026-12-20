@@ -64,12 +64,16 @@ h3 { font-size: 14px; margin: 14px 0 4px; }
 h3:first-child { margin-top: 4px; }
 .small { padding: 4px 9px; font-size: 13px; }
 .pic { width: 36px; height: 36px; background: #555b68; border-radius: 6px; object-fit: contain; padding: 3px; }
+#stage-tools { display: none; }
 #drop { position: fixed; inset: 0; display: grid; place-items: center; background: rgba(10, 12, 16, .85); font-size: 22px; z-index: 5; pointer-events: none; }
 @media (max-width: 960px) {
   body { display: block; height: auto; }
   main { display: block; }
   #view { display: contents; } /* so the preview can stay in sight while you scroll the settings */
-  #stage { position: sticky; top: 0; z-index: 3; background: var(--bg); padding: 8px 12px; }
+  /* a border, not padding, so the marks over the canvas stay lined up with it */
+  #stage { position: sticky; top: 0; z-index: 3; background: var(--bg); border: solid var(--bg); border-width: 8px 12px 44px; }
+  #stage-tools { display: flex; gap: 8px; justify-content: flex-end; position: absolute; top: 100%; left: 0; right: 0; padding-top: 6px; line-height: normal; }
+  #stage-tools button { padding: 6px 14px; }
   #view > p, #view > details, #view-bar { margin: 10px 12px; }
   header .opening { text-align: left; }
   #mark > i { width: 13px; height: 13px; margin: -7px 0 0 -7px; }

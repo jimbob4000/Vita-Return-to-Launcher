@@ -620,8 +620,8 @@ function settle() { // one step for a whole drag of a slider
     future.length = 0;
     now = copy();
   }
-  $("undo").disabled = !past.length;
-  $("redo").disabled = !future.length;
+  $("undo").disabled = $("undo2").disabled = !past.length;
+  $("redo").disabled = $("redo2").disabled = !future.length;
   try {
     const icons = {};
     for (const n in state.icons) icons[n] = btoa(String.fromCharCode(...state.icons[n].png));
@@ -641,8 +641,8 @@ function step(from, to) {
   state = { folder: now.folder, set: { ...now.set }, icons: now.icons };
   refresh();
   redraw();
-  $("undo").disabled = !past.length;
-  $("redo").disabled = !future.length;
+  $("undo").disabled = $("undo2").disabled = !past.length;
+  $("redo").disabled = $("redo2").disabled = !future.length;
 }
 
 // ---------------------------------------------------------------- moving parts in the preview
@@ -1028,6 +1028,8 @@ async function start() {
   $("save").onclick = download;
   $("undo").onclick = () => step(past, future);
   $("redo").onclick = () => step(future, past);
+  $("undo2").onclick = () => step(past, future); // the same, kept in sight with the preview on phones
+  $("redo2").onclick = () => step(future, past);
   addEventListener("keydown", e => {
     if (!(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== "z" || e.target.matches("input[type=text],input[type=number],textarea")) return;
     e.preventDefault();
