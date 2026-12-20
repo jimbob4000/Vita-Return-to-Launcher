@@ -719,7 +719,7 @@ function setPanel(id, v) {
 
 function moving(p) { // what moves with a part: [section, x, y]; a panel takes what is on it along
   const s = new Set([moves(p)]);
-  if (p[0] === "panel" && !s.has("buttons")) {
+  if (p[0] === "panel") { // "around the buttons" too: the heading and the rest on it come along
     const a = rect(6);
     for (const q of PARTS) {
       const r = rect(q[1]), x = (r[0] + r[2]) / 2, y = (r[1] + r[3]) / 2;
