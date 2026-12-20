@@ -3,12 +3,13 @@
  * The kernel plugin shows the game's picture (blurred, darkened) under
  * layers (../hide-livearea/menu_layers.h); until the plugin draws its own,
  * built-in English ones. When a game from the launcher is tracked, this
- * draws them (menu_draw.c) and hands them over (rtlMenuLayer): the game's
- * icon in a circle, its name, and the rows Resume game, Quit game, Go to
- * LiveArea in the system language, never cut (the rows widen instead). Text is drawn with the Vita's own
- * fonts (ScePvf, already loaded in SceShell: measured on hardware), so any
- * language works; the icon is ur0:appmeta/<id>/icon0.png. Whatever fails
- * stays as the built-in screen draws it.
+ * draws them (menu_draw.c) and hands them over (rtlMenuLayer): what the
+ * theme asks for (1.3.0, theme.c: a theme.ini and its icons, or one of the
+ * two built-in themes), in the system language. Text is drawn with the
+ * Vita's own fonts (ScePvf, already loaded in SceShell: measured on
+ * hardware), so any language works; the game's icon is
+ * ur0:appmeta/<id>/icon0.png. A theme that can't be used gives way to the
+ * built-in one; whatever else fails leaves the built-in English screen.
  *
  * Every ScePvf function is looked up by taiGetModuleExportFunc and only
  * called if found. Work memory: one 1 MB block for the time it takes
@@ -31,16 +32,21 @@ void *memcpy(void *d, const void *s, unsigned int n) { return sceClibMemcpy(d, s
 #define ART_FILE  0x18000
 #define ART_WORK  0x30000
 #define ART_ICON  ML_ICON_BYTES
-/* heap + file + work + icon = 928 KB. Once the icon is handed over, the
- * work area holds the name and the three labels (151 KB) and the file area
- * a band of a layer at a time (40 rows, 77 KB). */
-#define ART_BAND  40
-#define NAME_SIZE  22.0f /* measured: size 14 drew 11 px capitals */
-#define NAME_BOLD  6.0f /* only where there is no bold face */
-#define LABEL_SIZE 21.0f
-#define LABEL_BOLD 6.0f
-#define HINT_SIZE  17.5f /* 1.2.0 minimal style: the button hints */
-#define TITLE_SIZE 25.0f /* and its title */
+/* heap + file + work + icon = 928 KB, and the rest (96 KB): */
+typedef struct {
+  Theme theme;
+  MdArt art;
+  float acc[ML_W * 4]; /* md_band's */
+  uint32_t icons[ML_ROWS][64 * 64];
+  char ini[TH_FILE_MAX];
+} ArtRest;
+/* Once the icons are read, the work area holds the texts (MD_WORK_BYTES)
+ * and the file area a band of a layer at a time. */
+#define ART_BAND  24
+_Static_assert(ART_HEAP + ART_FILE + ART_WORK + ART_ICON + sizeof(ArtRest) <= ART_MEM, "the PS menu's work memory");
+_Static_assert(MD_WORK_BYTES <= ART_WORK && ART_BAND * ML_W * 4 <= ART_FILE, "the PS menu's work areas");
+#define ART_BOLD 6.0f /* made bold by the library: only where there is no bold face */
+#define THEMES DIR "/themes"
 
 /* the rows, top to bottom, by system language (registry
  * /CONFIG/SYSTEM/language). "game" though it may be an app: clearer. */
@@ -67,7 +73,7 @@ static const char *const art_labels[20][3] = {
     {"Oyuna devam et", "Oyundan çık", "LiveArea'ya git"},            /* 19 Turkish */
 };
 
-/* 1.2.0 minimal style: the title, then the button hints (confirm, back:
+/* 1.2.0: the heading "Game paused", then the button hints (confirm, back:
  * back resumes the game), by system language */
 static const char *const art_min_text[20][3] = {
     {"一時停止中", "決定", "再開"},                       /* 0 Japanese */
@@ -178,34 +184,34 @@ static void art_free(ScePvfPointer u, ScePvfPointer p) {
 /* fonts, opened as needed: Latin, Japanese (shared), Korean, Chinese */
 enum { F_LATIN, F_JPN, F_KR, F_CN, F_N };
 static ScePvfLibId art_lib;
-static int art_lib_ok;
-static ScePvfFontId art_font[F_N];
-static int art_tried[F_N];
+static ScePvfFontId art_font[2][F_N]; /* regular, bold */
+static int art_tried[2][F_N];
 
 /* The system's bold faces (the font list, measured: 8 ltn4 sans bold, 2
  * jpn2 sans bold, 14 kr2 sans bold); Chinese has none (16 cn0 sans), and a
  * bold face that won't open falls back to the regular one: those two are
  * made bold by the library (art_synth), which looks softer. */
-static int art_synth[F_N];
+static int art_synth[2][F_N];
 static int art_used_synth; /* the log: some text was made bold by the library */
-static ScePvfFontId art_get_font(int k) {
+static ScePvfFontId art_get_font(int bold, int k) {
   static const int bold_index[F_N] = {8, 2, 14, -1};
-  if (!art_tried[k]) {
-    art_tried[k] = 1;
+  if (!art_tried[bold][k]) {
+    art_tried[bold][k] = 1;
     ScePvfError e = 0;
-    art_font[k] = NULL;
-    art_synth[k] = 0;
-    if (bold_index[k] >= 0)
-      art_font[k] = apvf.open(art_lib, bold_index[k], SCE_PVF_FILEBASEDSTREAM, &e);
-    if (!art_font[k]) {
-      art_synth[k] = 1;
+    ScePvfFontId f = NULL;
+    art_synth[bold][k] = 0;
+    if (bold && bold_index[k] >= 0)
+      f = apvf.open(art_lib, bold_index[k], SCE_PVF_FILEBASEDSTREAM, &e);
+    if (!f) {
+      art_synth[bold][k] = bold;
       e = 0;
-      art_font[k] = k == F_LATIN ? apvf.open_latin(art_lib, &e)
-                  : k == F_JPN   ? apvf.open_jpn(art_lib, &e)
-                                 : apvf.open(art_lib, k == F_KR ? 12 : 16, SCE_PVF_FILEBASEDSTREAM, &e);
+      f = k == F_LATIN ? apvf.open_latin(art_lib, &e)
+          : k == F_JPN ? apvf.open_jpn(art_lib, &e)
+                       : apvf.open(art_lib, k == F_KR ? 12 : 16, SCE_PVF_FILEBASEDSTREAM, &e);
     }
+    art_font[bold][k] = f;
   }
-  return art_font[k];
+  return art_font[bold][k];
 }
 
 static int utf8_decode(const char *s, unsigned short *cp, int max) {
@@ -230,8 +236,8 @@ static int utf8_decode(const char *s, unsigned short *cp, int max) {
 }
 
 /* The first font (in an order that suits the system language) with every
- * character, or NULL. */
-static ScePvfFontId art_pick(const unsigned short *cp, int n, int lang) {
+ * character, or NULL; *synth: it is to be made bold. */
+static ScePvfFontId art_pick(const unsigned short *cp, int n, int lang, int bold, int *synth) {
   int order[F_N] = {F_LATIN, F_JPN, F_KR, F_CN};
   if (lang == 9) {
     order[1] = F_KR;
@@ -242,15 +248,17 @@ static ScePvfFontId art_pick(const unsigned short *cp, int n, int lang) {
     order[2] = F_JPN;
   }
   for (int k = 0; k < F_N; k++) {
-    ScePvfFontId f = art_get_font(order[k]);
+    ScePvfFontId f = art_get_font(bold, order[k]);
     if (!f)
       continue;
     int all = 1;
     for (int i = 0; i < n && all; i++)
       if (cp[i] != ' ' && !apvf.iselem(f, cp[i]))
         all = 0;
-    if (all)
+    if (all) {
+      *synth = art_synth[bold][order[k]];
       return f;
+    }
   }
   return NULL;
 }
@@ -264,24 +272,23 @@ static int art_adv(ScePvfFontId f, unsigned short c) {
 }
 
 /* Draws `s` centred in an aw x ah 8-bit buffer (cleared first), on the
- * baseline; wider than maxw is cut with an ellipsis (maxw 0: never cut).
- * Its width, or < 0 (no font has it). */
-static int art_text(const char *s, float size, float bold, int lang, unsigned char *a, int aw, int ah, int base,
+ * baseline, size in tenths; wider than maxw is cut with an ellipsis (maxw
+ * 0: never cut). Its width, or < 0 (no font has it). ctx: the system
+ * language (menu_draw.c, MdTextFn). */
+static int art_text(void *ctx, const char *s, int size10, int bold, unsigned char *a, int aw, int ah, int base,
                     int maxw) {
+  int lang = *(const int *)ctx, synth = 0;
+  float size = size10 / 10.0f;
   unsigned short cp[160];
   int n = utf8_decode(s, cp, 156);
   if (n <= 0)
     return -1;
   sceClibMemset(a, 0, (SceSize)(aw * ah));
-  ScePvfFontId f = art_pick(cp, n, lang);
+  ScePvfFontId f = art_pick(cp, n, lang, bold, &synth);
   if (!f)
     return -2;
   apvf.charsize(f, size, size);
-  int synth = 1;
-  for (int k = 0; k < F_N; k++)
-    if (art_font[k] == f)
-      synth = art_synth[k];
-  apvf.embolden(f, synth ? bold : 0.0f);
+  apvf.embolden(f, synth ? ART_BOLD : 0.0f);
   art_used_synth |= synth;
   int w = 0;
   for (int i = 0; i < n; i++)
@@ -365,175 +372,215 @@ static int art_title(const char *id, int lang, unsigned char *buf, int cap, char
 }
 
 
-/* The icon in a circle, 128 x 128, premultiplied (the circle's edge and
- * the icon's own transparency let the background through). */
-static int art_icon(const char *id, unsigned char *file, unsigned char *work, uint32_t *icon) {
-  char path[64];
-  sceClibSnprintf(path, sizeof(path), "ur0:appmeta/%s/icon0.png", id);
+/* A PNG (at most 128 x 128) into the work area's second half, as RGBA. */
+static int art_png(const char *path, unsigned char *file, unsigned char *work, int *w, int *h) {
   int n = art_read(path, file, ART_FILE);
   if (n <= 0)
     return -1;
-  int w = 0, h = 0;
-  /* the decoded image goes in the work area's second half */
-  unsigned char *rgba = work + ART_WORK / 2;
-  int pr = png_decode(file, (unsigned)n, work, ART_WORK / 2, rgba, &w, &h);
-  if (pr < 0)
-    return -10 + pr; /* -11 .. -18: the decoder's step */
-  const int S = ML_ICON_S;
+  int r = png_decode(file, (unsigned)n, work, ART_WORK / 2, work + ART_WORK / 2, w, h);
+  return r < 0 ? -10 + r : 0; /* -11 .. -18: the decoder's step */
+}
+
+/* The game's icon, S x S with round corners, premultiplied (the edge and
+ * the icon's own transparency let the background through). */
+static int art_icon(const char *id, unsigned char *file, unsigned char *work, uint32_t *icon, int S, int radius) {
+  char path[64];
+  sceClibSnprintf(path, sizeof(path), "ur0:appmeta/%s/icon0.png", id);
+  int w = 0, h = 0, r = art_png(path, file, work, &w, &h);
+  if (r < 0)
+    return r;
+  const unsigned char *rgba = work + ART_WORK / 2;
+  if (radius > S / 2)
+    radius = S / 2;
+  const int R = radius * 8, far = S * 8 - R; /* in eighths of a pixel */
   for (int y = 0; y < S; y++)
     for (int x = 0; x < S; x++) {
-      int in = 0; /* 4 x 4 samples inside the circle */
+      unsigned in = 0, sum[4] = {0, 0, 0, 0}; /* 4 x 4 samples inside the corners */
       for (int sy = 0; sy < 4; sy++)
         for (int sx = 0; sx < 4; sx++) {
-          int dx = (x * 4 + sx) * 2 + 1 - S * 4, dy = (y * 4 + sy) * 2 + 1 - S * 4;
-          in += dx * dx + dy * dy <= S * S * 16;
+          int u = (x * 4 + sx) * 2 + 1, v = (y * 4 + sy) * 2 + 1;
+          int dx = u < R ? u - R : u > far ? u - far : 0, dy = v < R ? v - R : v > far ? v - far : 0;
+          if (dx * dx + dy * dy > R * R)
+            continue;
+          const unsigned char *p = rgba + ((v * h / (S * 8)) * w + (u * w / (S * 8))) * 4;
+          in++;
+          for (int c = 0; c < 3; c++)
+            sum[c] += p[c] * (unsigned)p[3];
+          sum[3] += p[3];
         }
-      const unsigned char *p = rgba + ((y * h / S) * w + (x * w / S)) * 4;
-      unsigned a = (unsigned)p[3] * (unsigned)in / 16;
-      icon[y * S + x] = (a << 24) | ((p[2] * a / 255) << 16) | ((p[1] * a / 255) << 8) | (p[0] * a / 255);
+      unsigned a = sum[3] / 16;
+      icon[y * S + x] = in ? a << 24 | sum[2] / (16 * 255) << 16 | sum[1] / (16 * 255) << 8 | sum[0] / (16 * 255) : 0;
     }
   return 0;
 }
 
-static int art_layer(int which, int y, int rows, const void *px) {
-  return rtlMenuLayer(which, y, rows, px);
+/* A theme's button icon, scaled to S x S (its shape kept), premultiplied. */
+static int art_button_icon(const char *theme, const char *what, unsigned char *file, unsigned char *work,
+                           uint32_t *out, int S) {
+  char path[128];
+  sceClibSnprintf(path, sizeof(path), THEMES "/%s/icon_%s.png", theme, what);
+  int w = 0, h = 0, r = art_png(path, file, work, &w, &h);
+  if (r < 0)
+    return r;
+  const unsigned char *rgba = work + ART_WORK / 2;
+  int m = w > h ? w : h;
+  for (int y = 0; y < S; y++)
+    for (int x = 0; x < S; x++) {
+      unsigned sum[4] = {0, 0, 0, 0};
+      for (int sy = 0; sy < 4; sy++)
+        for (int sx = 0; sx < 4; sx++) {
+          int u = ((x * 4 + sx) * 2 + 1) * m / (S * 8) - (m - w) / 2, v = ((y * 4 + sy) * 2 + 1) * m / (S * 8) - (m - h) / 2;
+          if (u < 0 || v < 0 || u >= w || v >= h)
+            continue;
+          const unsigned char *p = rgba + (v * w + u) * 4;
+          for (int c = 0; c < 3; c++)
+            sum[c] += p[c] * (unsigned)p[3];
+          sum[3] += p[3];
+        }
+      out[y * S + x] = sum[3] / 16 << 24 | sum[2] / (16 * 255) << 16 | sum[1] / (16 * 255) << 8 | sum[0] / (16 * 255);
+    }
+  return 0;
 }
 
 /* Draws layer L or F a band at a time and hands each over; 0 or < 0. */
-static int art_bands(int which, const MdArt *art, unsigned char *band) {
-  int y0 = which == RTL_MENU_LAYER_L ? ML_L_Y0 : ML_F_Y0, h = which == RTL_MENU_LAYER_L ? ML_L_H : ML_F_H;
-  for (int y = 0; y < h; y += ART_BAND) {
-    int n = h - y < ART_BAND ? h - y : ART_BAND;
-    (art->style ? md_band_min : md_band)(band, y0 + y, n, which == RTL_MENU_LAYER_F, art);
-    int r = art_layer(which, y0 + y, n, band);
+static int art_bands(int highlight, const MdArt *art, uint32_t *band, float *acc) {
+  for (int y = 0; y < ML_H; y += ART_BAND) {
+    int n = ML_H - y < ART_BAND ? ML_H - y : ART_BAND;
+    md_band(band, y, n, highlight, art, acc);
+    int r = rtlMenuLayer(highlight ? RTL_MENU_LAYER_F2 : RTL_MENU_LAYER_L2, y, n, band);
     if (r < 0)
       return r;
   }
   return 0;
 }
 
-/* Builds the art for `id` and hands it over; logs what it got. style 1:
- * the minimal one (no icon or name, one row, hints), if the kernel plugin
- * has it (0x010F) and the labels fit on one row; else the usual one. */
-static void menu_art(const char *id, int style) {
+/* Draws rest->theme for `id` and hands it over: 0, or < 0 with the reason
+ * logged (the built-in English screen is then in place). name: for the log;
+ * folder: where its icons are, or NULL. */
+static int art_theme(const char *id, const char *name, const char *folder, unsigned char *m, ArtRest *rest, int lang) {
+  static const char *const what[ML_ROWS] = {"resume", "quit", "livearea"};
+  const Theme *t = &rest->theme;
   SceUInt64 t0 = now_ms();
-  if (art_layer(RTL_MENU_LAYER_BUILTIN, 0, 0, NULL) < 0) /* the built-in screen again */
-    return;
+  unsigned char *file = m + ART_HEAP, *work = file + ART_FILE;
+  uint32_t *icon = (uint32_t *)(work + ART_WORK);
+  const uint32_t *icons[ML_ROWS] = {NULL, NULL, NULL};
+  if (rtlMenuLayer(RTL_MENU_LAYER_BUILTIN, 0, 0, NULL) < 0)
+    return -1;
+  int icon_r = 0;
+  if (t->icon.show) {
+    icon_r = art_icon(id, file, work, icon, t->icon.size, t->icon.radius);
+    if (!icon_r)
+      icon_r = rtlMenuLayer(RTL_MENU_LAYER_ICON, t->icon.size, 0, icon);
+  }
+  if (t->icons.show && folder)
+    for (int k = 0; k < ML_ROWS; k++) {
+      int r = art_button_icon(folder, what[k], file, work, rest->icons[k], t->icons.size);
+      if (!r)
+        icons[k] = rest->icons[k];
+      else
+        log_line("PS menu: theme %s: icon_%s.png not used (%d; a PNG of at most 128 x 128)", name, what[k], r);
+    }
+  char title[256];
+  title[0] = 0;
+  if (t->head.mode == TH_HEAD_GAME && (art_title(id, lang, work, ART_WORK, title, sizeof(title)) < 0 || !title[1]))
+    title[0] = 0;
+
+  art_heap = (char *)m;
+  art_heap_used = 0;
+  art_used_synth = 0;
+  ScePvfInitRec init;
+  sceClibMemset(&init, 0, sizeof(init));
+  init.maxNumFonts = 2 * F_N;
+  init.allocFunc = art_alloc;
+  init.reallocFunc = art_realloc;
+  init.freeFunc = art_free;
+  ScePvfError e = 0;
+  art_lib = art_pvf_lookup() ? apvf.newlib(&init, &e) : NULL;
+  if (!art_lib) {
+    log_line("PS menu: no fonts (%d of 13 functions): built-in English menu", apvf.found);
+    return -2;
+  }
+  apvf.setem(art_lib, 72.0f / (10.0f * 25.4f));
+  apvf.setres(art_lib, 72.0f, 72.0f);
+  sceClibMemset(art_font, 0, sizeof(art_font));
+  sceClibMemset(art_tried, 0, sizeof(art_tried));
+  int assign = 1;
+  if (sceRegMgrGetKeyInt("/CONFIG/SYSTEM", "button_assign", &assign) < 0)
+    assign = 1;
+  const char *texts[6];
+  for (int k = 0; k < 3; k++) {
+    texts[k] = art_labels[lang][k];
+    texts[3 + k] = art_min_text[lang][k];
+  }
+  int r = md_layout(&rest->art, t, title, texts, assign == 0, icons, art_text, &lang, work);
+  for (int b = 0; b < 2; b++)
+    for (int k = 0; k < F_N; k++)
+      if (art_font[b][k])
+        apvf.close(art_font[b][k]);
+  apvf.donelib(art_lib);
+  art_lib = NULL;
+  if (r < 0) {
+    log_line("PS menu: theme %s can't be used: %s", name, rest->art.why);
+    return r;
+  }
+  if (icon_r < 0)
+    rest->art.sc.icon[2] = 0;
+  r = art_bands(0, &rest->art, (uint32_t *)file, rest->acc);
+  if (r >= 0)
+    r = art_bands(1, &rest->art, (uint32_t *)file, rest->acc);
+  if (r >= 0)
+    r = rtlMenuLayer(RTL_MENU_LAYER_SCENE, 0, sizeof(MlScene), &rest->art.sc);
+  if (r < 0) {
+    rtlMenuLayer(RTL_MENU_LAYER_BUILTIN, 0, 0, NULL); /* not half of one */
+    log_line(r == -6 ? "PS menu: theme %s can't be used: too much detail to keep (icons not tinted, many colours)"
+                     : "PS menu: theme %s not taken (%d)",
+             name, r);
+    return r;
+  }
+  log_line("PS menu: art for %s: theme %s, icon %s (%d), name %s, text size %d.%d%s (language %d, font memory %u KB, "
+           "kept %d KB, %u ms)",
+           id, name, !t->icon.show ? "off" : icon_r ? "none" : "yes", icon_r,
+           t->head.mode != TH_HEAD_GAME ? "off" : rest->art.head.px ? "yes" : "none", rest->art.label_size / 10,
+           rest->art.label_size % 10, art_used_synth ? ", made-up bold used" : "", lang, art_heap_used / 1024,
+           (rtlMenuInfo(11) + 1023) / 1024, (unsigned)(now_ms() - t0));
+  return 0;
+}
+
+/* Builds the art for `id` and hands it over. style 1: Minimal, else Full,
+ * unless there is a theme: `theme`, or if that is empty, one named after
+ * the launcher (`launcher`, not with Minimal, which was chosen). */
+static void menu_art(const char *id, int style, const char *theme, const char *launcher) {
   int lang = 1;
   if (sceRegMgrGetKeyInt("/CONFIG/SYSTEM", "language", &lang) < 0 || lang < 0 || lang > 19)
     lang = 1;
   SceUID mem = sceKernelAllocMemBlock("rtl_ps_menu_art", SCE_KERNEL_MEMBLOCK_TYPE_USER_RW, ART_MEM, NULL);
   void *base = NULL;
   if (mem < 0 || sceKernelGetMemBlockBase(mem, &base) < 0) {
+    if (mem >= 0)
+      sceKernelFreeMemBlock(mem);
     log_line("PS menu: no memory for %s's art (0x%08X)", id, (unsigned)mem);
     return;
   }
-  unsigned char *m = base;
-  art_heap = (char *)m;
-  unsigned char *file = m + ART_HEAP, *work = file + ART_FILE;
-  uint32_t *icon = (uint32_t *)(work + ART_WORK);
-  int icon_r = style ? -100 : art_icon(id, file, work, icon), icon_p = -100, name_w = -100;
-  int lab_w[3] = {-100, -100, -100}, hint_w[2] = {-100, -100};
-  int l_r = -100, f_r = -100, span_r = -100, items_r = 0;
-  if (!icon_r)
-    icon_p = art_layer(RTL_MENU_LAYER_ICON, 0, 0, icon);
-
-  char title[256];
-  title[0] = 0;
-  MdArt art;
-  sceClibMemset(&art, 0, sizeof(art));
-  if (art_pvf_lookup()) {
-    ScePvfInitRec init;
-    sceClibMemset(&init, 0, sizeof(init));
-    init.maxNumFonts = F_N;
-    init.allocFunc = art_alloc;
-    init.reallocFunc = art_realloc;
-    init.freeFunc = art_free;
-    art_heap_used = 0;
-    ScePvfError e = 0;
-    art_lib = apvf.newlib(&init, &e);
-    art_lib_ok = art_lib != NULL;
-    art_used_synth = 0;
-    if (art_lib) {
-      apvf.setem(art_lib, 72.0f / (10.0f * 25.4f));
-      apvf.setres(art_lib, 72.0f, 72.0f);
-      for (int k = 0; k < F_N; k++) {
-        art_font[k] = NULL;
-        art_tried[k] = 0;
-      }
-      /* the icon is handed over: work now holds the name and labels */
-      unsigned char *name = work, *lab = work + ML_W * ML_NAME_H;
-      unsigned char *hint = lab + ML_ROWS * MD_LABEL_W * MD_LABEL_H; /* 2 x 400 x 32 after the labels */
-      if (!style && !art_title(id, lang, work, ART_WORK, title, sizeof(title)) && title[0] && title[1]) {
-        name_w = art_text(title, NAME_SIZE, NAME_BOLD, lang, name, ML_W, ML_NAME_H, 29, 880);
-        if (name_w >= 0)
-          art.name = name;
-      }
-      int widest = -1;
-      for (int r = 0; r < ML_ROWS; r++) {
-        unsigned char *a = lab + r * MD_LABEL_W * MD_LABEL_H;
-        lab_w[r] = art_text(art_labels[lang][r], LABEL_SIZE, LABEL_BOLD, lang, a, MD_LABEL_W, MD_LABEL_H, 28, 0);
-        if (lab_w[r] >= 0) {
-          art.label[r] = a;
-          if (lab_w[r] > widest)
-            widest = lab_w[r];
-        }
-      }
-      if (style) {
-        int a = 1;
-        if (sceRegMgrGetKeyInt("/CONFIG/SYSTEM", "button_assign", &a) < 0)
-          a = 1;
-        art.confirm_circle = a == 0;
-        for (int k = 0; k < 2; k++) {
-          unsigned char *h = hint + k * MD_HINT_W * ML_MIN_HINT_H;
-          hint_w[k] = art_text(art_min_text[lang][1 + k], HINT_SIZE, LABEL_BOLD, lang, h, MD_HINT_W, ML_MIN_HINT_H, 24, 0);
-          if (hint_w[k] >= 0) {
-            art.hint[k] = h;
-            art.hw[k] = hint_w[k];
-          }
-        }
-        name_w = art_text(art_min_text[lang][0], TITLE_SIZE, NAME_BOLD, lang, name, ML_W, ML_NAME_H, 29, 880);
-        if (name_w >= 0)
-          art.name = name; /* the title, where the name goes in the usual style */
-        for (int r = 0; r < ML_ROWS; r++)
-          art.lw[r] = lab_w[r];
-        art.style = 1;
-        if (!art.label[0] || !art.label[1] || !art.label[2] || md_min_layout(&art) < 0) {
-          art.style = 0; /* the usual rows, without icon or name */
-          art.name = NULL;
-        }
-      }
-      for (int k = 0; k < F_N; k++)
-        if (art_font[k])
-          apvf.close(art_font[k]);
-      apvf.donelib(art_lib);
-      art_lib = NULL;
-      /* every label, or the built-in English rows stay */
-      if (art.label[0] && art.label[1] && art.label[2]) {
-        if (!art.style)
-          md_row_span(widest, &art.x0, &art.x1);
-        l_r = art_bands(RTL_MENU_LAYER_L, &art, file);
-        f_r = l_r < 0 ? -100 : art_bands(RTL_MENU_LAYER_F, &art, file);
-        if (art.style && f_r >= 0)
-          items_r = art_layer(RTL_MENU_LAYER_ITEMS, 1, 0, art.ix);
-        span_r = f_r < 0 || items_r < 0 ? -100 : art_layer(RTL_MENU_LAYER_SPAN, art.x0, art.x1, NULL);
-        if (l_r < 0 || f_r < 0 || span_r < 0)
-          art_layer(RTL_MENU_LAYER_BUILTIN, 0, 0, NULL); /* not half of one */
-      }
+  ArtRest *rest = (ArtRest *)((unsigned char *)base + ART_HEAP + ART_FILE + ART_WORK + ART_ICON);
+  const char *name = theme[0] ? theme : style ? "" : launcher;
+  int done = -1;
+  if (name[0]) {
+    char path[96];
+    sceClibSnprintf(path, sizeof(path), THEMES "/%s/theme.ini", name);
+    int n = read_text(path, rest->ini, TH_FILE_MAX), bad_line = 0;
+    if (n >= 0) {
+      th_defaults(&rest->theme);
+      int bad = th_read(&rest->theme, rest->ini, n, &bad_line);
+      if (bad)
+        log_line("PS menu: theme %s: %d setting(s) not understood, the first in line %d", name, bad, bad_line);
+      done = art_theme(id, name, name, base, rest, lang);
+    } else if (theme[0]) {
+      log_line("PS menu: no %s", path);
     }
   }
+  if (done < 0) {
+    style ? th_minimal(&rest->theme) : th_defaults(&rest->theme);
+    art_theme(id, style ? "Minimal" : "Full", NULL, base, rest, lang);
+  }
   sceKernelFreeMemBlock(mem);
-  /* the steps only when something was not drawn, for a bug report */
-  if (icon_p != 0 || name_w < 0 || l_r != 0 || span_r != 0 || !art_lib_ok)
-    log_line("PS menu: art steps: icon %d/%d; title \"%.60s\" width %d; labels %d/%d/%d; layers %d/%d/%d "
-           "(rows %d..%d); fonts %d (newlib %s)%s",
-           icon_r, icon_p, title, name_w, lab_w[0], lab_w[1], lab_w[2], l_r, f_r, span_r, art.x0, art.x1,
-           apvf.found, art_lib_ok ? "ok" : "failed", art_used_synth ? "; made-up bold used" : "");
-  if (style && (!art.style || items_r != 0))
-    log_line("PS menu: minimal style not drawn (hints %d/%d, one row %s, kernel %d): usual rows", hint_w[0],
-             hint_w[1], art.style ? "fits" : "too wide", items_r);
-  log_line("PS menu: art for %s: %s, icon %s, name %s, rows %s (language %d, font memory %u KB, %u ms)", id,
-           art.style && span_r == 0 ? "minimal" : "full", icon_p == 0 ? "yes" : "none",
-           name_w >= 0 && l_r == 0 ? "yes" : "none", span_r == 0 ? "yes" : "built-in English", lang,
-           art_heap_used / 1024, (unsigned)(now_ms() - t0));
 }

@@ -21,9 +21,8 @@
  * A long PS press (the quick menu) and anything outside an armed game leave
  * LiveArea alone. */
 #include <psp2kern/registrymgr.h>
-static const uint8_t *menu_row(int k, int y); /* L and F a row at a time (below) */
-#define ML_L_ROW(L, y) ((void)(L), menu_row(0, (y)))
-#define ML_F_ROW(F, y) ((void)(F), menu_row(1, (y)))
+static const uint32_t *menu_row(int k, int y); /* L and F a row at a time (below) */
+#define ML_ROW(layer, k, y) ((void)(layer), menu_row((k), (y)))
 static int menu_strip;   /* 1: ml_compose writes into a strip of full-size rows (smaller screens) */
 static int menu_strip_y; /* the strip's first row */
 /* Off the screen (a highlight move): drawn into menu_to, a rectangle of the
@@ -69,13 +68,11 @@ enum { MENU_SIZE_FULL, MENU_SIZE_HALF, MENU_SIZE_MID };
 #define MENU_FB_AREA (((ML_W * ML_H * 4) + 0xFFF) & ~0xFFF)
 #define MENU_HALF_AREA (((MENU_HP * MENU_HH * 4) + 0xFFF) & ~0xFFF)
 #define MENU_MID_AREA (((MENU_MP * MENU_MH * 4) + 0xFFF) & ~0xFFF)
-/* ... and after it the off-screen area for a highlight move: the old row and
- * the new one, rows up to MENU_STAGE_W wide (wider: drawn on the screen) */
-#define MENU_STAGE_W 640
-#define MENU_STAGE_FULL (((2 * (ML_ROW_H + 8) * MENU_STAGE_W * 4) + 0xFFF) & ~0xFFF)
-/* smaller screens: each band is widened to whole 2- or 4-pixel groups */
-#define MENU_STAGE_HALF (((2 * ((ML_ROW_H + 8 + 2) / 2) * (MENU_STAGE_W / 2) * 4) + 0xFFF) & ~0xFFF)
-#define MENU_STAGE_MID (((2 * ((ML_ROW_H + 8 + 6) * 3 / 4) * (MENU_STAGE_W * 3 / 4) * 4) + 0xFFF) & ~0xFFF)
+/* ... and the off-screen area for a highlight move: the old item and the
+ * new one, up to MENU_STAGE_PX pixels in all (two rows of 640 x 76; more:
+ * drawn on the screen) */
+#define MENU_STAGE_PX (2 * 76 * 640)
+#define MENU_STAGE_FULL (((MENU_STAGE_PX * 4) + 0xFFF) & ~0xFFF)
 #define MENU_SHORT_PRESS_US (600 * 1000) /* longer: the quick menu */
 #define MENU_GAME_FRONT_US (400 * 1000)  /* the game drew this recently */
 #define MENU_SHELL_IDLE_US (400 * 1000)  /* LiveArea hasn't drawn for this long */
@@ -90,41 +87,32 @@ enum { MENU_SIZE_FULL, MENU_SIZE_HALF, MENU_SIZE_MID };
 #define MENU_DRAW_COVER_MS 600 /* black from PS release until the menu is drawn */
 #define MENU_SRC_MAX_W 1920 /* game frames wider than this: no picture */
 
-/* 1.11: memory. Held all the time (menu_art_mem, about 176 KB): the
- * plugin's art, L and F compressed as they arrive, and the icon. Held only
- * from a PS press until the menu has closed (menu_mem, about 125 KB): where
- * each row of L and F starts, one row of each unpacked at a time, and the
- * background's working memory (1.11-dev20 unpacked L and F whole, 1.1 MB:
- * in FAKE-08 that no longer fitted beside the screen), in one block with
- * the screen (2 MB, else half size, 512 KB; video memory, else main memory
- * in one piece), given back once the display has stopped using it
- * (menu_screens_tidy). Measured: two screens
- * held from boot (1.11-dev18, 4 MB of video memory) broke AC III even
- * without capture (screens missing, then a crash; with the menu off it
- * played on); two at the press were refused (1.11-dev17), but one 2 MB
- * block was free at every press (1.11-dev18-fbprobe: FAKE-08 main memory,
- * AC III video memory). Measured 1.11-dev13: the
- * whole 1.2 MB held from boot left too little kernel memory for AC III
- * with udcd_uvc capturing (the game failed to load, C1-9322-6, or the Vita
- * restarted); without it, it loaded. If it can't be had at a press, the
- * press is LiveArea's, as without the menu. */
-#define ART_L_MAX 0x10000 /* measured with the Mac preview: 19-29 KB, any language */
-#define ART_F_MAX 0xC000  /* 12-16 KB */
+/* 1.11: memory. Held all the time (menu_art_mem, 176 KB): the plugin's
+ * art, each row of L and F compressed as it arrives (1.3.0: in colour, the
+ * whole screen, and no more memory than before: a row the same as the one
+ * above is kept once), and the icon. Held only from a PS press until the
+ * menu has closed (gf_mem): one row of each unpacked at a time, the
+ * background's working memory and the off-screen area. Measured 1.11-dev13:
+ * 1.2 MB held from boot left too little kernel memory for AC III with
+ * udcd_uvc capturing (the game failed to load, C1-9322-6, or the Vita
+ * restarted); without it, it loaded. If the working memory can't be had at
+ * a press, the press is LiveArea's, as without the menu. */
 #define ART_ICON 0
-#define ART_RLE_L (ART_ICON + ML_ICON_BYTES)
-#define ART_RLE_F (ART_RLE_L + ART_L_MAX)
-#define ART_MEM_SIZE (((ART_RLE_F + ART_F_MAX) + 0xFFF) & ~0xFFF)
+#define ART_OFF (ART_ICON + ML_ICON_BYTES)      /* where each row of L and F starts */
+#define ART_LINE (ART_OFF + 2 * ML_H * 4)       /* a row on its way in */
+#define ART_ROWS (ART_LINE + ML_W * 4)
+#define ART_MEM_SIZE 0x2C000
+#define ART_ROWS_MAX (ART_MEM_SIZE - ART_ROWS)  /* 104 KB; measured with the Mac test: 40 KB for the usual menu */
 /* the menu's working memory, in one block */
 #define MO_L 0                          /* one row of L, unpacked */
-#define MO_F (MO_L + ML_W * 2)          /* one of F */
-#define MO_LIDX (MO_F + ML_W * 2)       /* where each row starts in L's runs */
-#define MO_FIDX (MO_LIDX + ML_L_H * 4)  /* ... and in F's */
-#define MO_STRIP (MO_FIDX + ML_F_H * 4)  /* four full-size rows, for the smaller screens */
+#define MO_F (MO_L + ML_W * 4)          /* one of F */
+#define MO_STRIP (MO_F + ML_W * 4)      /* four full-size rows, for the smaller screens */
 #define MO_GRID (MO_STRIP + ML_W * 4 * 4)
 #define MO_GTMP (MO_GRID + ML_GW * ML_GH * 3)
 #define MO_SUMS (MO_GTMP + ML_GW * ML_GH * 3)
-#define MO_ROW (MO_SUMS + ML_GW * ML_GH * 3 * 2)
-#define MO_SCRATCH (MO_ROW + MENU_SRC_MAX_W * 4) /* ml_compose's */
+#define MO_ROW MO_STRIP /* a row of the game's frame: read before anything is composed in the strip */
+#define MO_SCRATCH (MO_SUMS + ML_GW * ML_GH * 3 * 2) /* ml_compose's */
+_Static_assert(MENU_SRC_MAX_W * 4 <= ML_W * 4 * 4, "MO_ROW in MO_STRIP");
 #define MO_END (MO_SCRATCH + ML_SCRATCH_BYTES)
 #define MENU_MEM_SIZE ((MO_END + 0xFFF) & ~0xFFF)
 
@@ -167,7 +155,6 @@ static void tp_cb(int port, void *d) { /* in the touch driver: no waiting */
 }
 static unsigned char *menu_work_base;     /* the working memory: in the screen's block, or a block of its own */
 static SceUID menu_work_uid = -1;         /* that block of its own, from the kernel's memory (1.11-dev33) */
-static uint32_t *menu_stage;              /* the off-screen area, NULL if the block has none */
 static inline int menu_fb_w(void) { return menu_half == MENU_SIZE_HALF ? MENU_HW : menu_half ? MENU_MW : ML_W; }
 static inline int menu_fb_pitch(void) { return menu_half == MENU_SIZE_HALF ? MENU_HP : menu_half ? MENU_MP : ML_W; }
 static inline int menu_fb_h(void) { return menu_half == MENU_SIZE_HALF ? MENU_HH : menu_half ? MENU_MH : ML_H; }
@@ -179,7 +166,6 @@ static inline int menu_sz_o(void) { return menu_half == MENU_SIZE_MID ? 3 : 1; }
  * head; and when the screens were taken */
 static volatile int menu_layer_ours, menu_head;
 static volatile SceUInt64 menu_layer_t, menu_screens_t;
-static int menu_sync_y0 = -1, menu_sync_y1; /* rows the hidden screen still lacks */
 /* rtlMenuInfo: what touch and timing looked like (1.7-dev2: the log) */
 static volatile int mi_touch_samples, mi_touch_n, mi_touch_x, mi_touch_y, mi_peek;
 static volatile unsigned mi_capture_us, mi_compose_us, mi_move_us;
@@ -201,15 +187,13 @@ static unsigned char *menu_art_mem;  /* the plugin's art, compressed, and the ic
 static SceUID menu_art_uid = -1;
 static volatile unsigned mi_nomem;   /* PS presses left to LiveArea: no working memory */
 static volatile int mi_err_work, mi_err_fb, mi_fb_kind; /* why (the last refusal); the screens' memory: 1 video, 2 main */
-/* the plugin's L and F as it sends them, compressed like the built-in ones
- * (compressed as it arrives): a band at a time, top to bottom */
-static struct {
-  unsigned len, cap;
-  int next_y, done, full;
-  unsigned run;
-  unsigned char a, g;
-} menu_art[2];
-static int menu_art_ok; /* both complete and the span given: use them, else the built-in screen */
+/* the plugin's L and F as it sends them (RTL_MENU_LAYER_L2, _F2), packed
+ * row by row (menu_layers.h), L then F, top to bottom */
+static MlStore menu_store;
+static int menu_next_row;  /* the next row of 2 * ML_H expected */
+static int menu_art_ok;    /* both whole and the scene given: use them, else the built-in screen */
+static MlScene menu_scene; /* the plugin's */
+static const MlScene *menu_sc = &menu_en_scene; /* in use: the plugin's or the built-in one */
 static int menu_ready;
 static int menu_err = -2; /* why not ready: -2 no memory, -3 bad image, -4 no input hooks */
 static volatile SceUID menu_pid, menu_guid; /* armed game, 0 = off */
@@ -234,9 +218,8 @@ static volatile SceUInt64 shell_drew_t;      /* last SceShell frame (LiveArea in
 static volatile const void *app_base;        /* ... and where it was, its format and size */
 static volatile int app_pitch, app_fmt, app_w, app_h;
 static int menu_focus;                       /* the highlighted row */
-static int menu_x0 = 260, menu_x1 = 700;     /* the rows' span (touch) */
-static int menu_art_style;                   /* 1.2.0: the plugin's art is style 1 (ml_style while it shows) */
-static int menu_icon_ok;                     /* the plugin gave an icon */
+static int menu_icon_ok;                     /* the plugin gave an icon (its size: menu_icon_s) */
+static int menu_icon_s;
 static int menu_bg;                          /* RTL_MENU_BG_*: the last picture */
 static const int menu_row_choice[ML_ROWS] = {RTL_MENU_RESUME, RTL_MENU_QUIT, RTL_MENU_LIVEAREA};
 
@@ -444,121 +427,74 @@ static void menu_flush(void *p, unsigned len) {
 }
 
 
-/* L and F stay compressed (runs of run-1, a, g); the menu unpacks a row
- * when it draws it. Indexed at a press: for each row, the run its first
- * pixel is in (byte offset << 8) and how many of that run's pixels belong
- * to the rows before (< 256). 0 if the runs don't cover the layer exactly. */
-static const unsigned char *menu_rle_src[2];
-static unsigned menu_rle_n[2];
+/* L and F stay packed; the menu unpacks a row when it draws it. */
+static const uint8_t *menu_rows_data;
+static const uint32_t *menu_rows_off;
+static unsigned menu_rows_len;
 static int menu_row_have[2] = {-1, -1}; /* the row unpacked now */
 
-static int menu_row_index(int k, const unsigned char *rle, unsigned n) {
-  int rows = k ? ML_F_H : ML_L_H, r = 0;
-  uint32_t *idx = (uint32_t *)(menu_mem + (k ? MO_FIDX : MO_LIDX));
-  unsigned px = 0;
-  for (unsigned i = 0; i + 2 < n; i += 3) {
-    unsigned run = rle[i] + 1u;
-    while (r < rows && (unsigned)r * ML_W < px + run) {
-      idx[r] = (uint32_t)(i << 8) | ((unsigned)r * ML_W - px);
-      r++;
-    }
-    px += run;
+static const uint32_t *menu_row(int k, int y) {
+  uint32_t *out = (uint32_t *)(menu_mem + (k ? MO_F : MO_L));
+  if (y != menu_row_have[k]) {
+    uint32_t o = menu_rows_off[k * ML_H + y];
+    ml_unpack_row(menu_rows_data + o, menu_rows_len - o, out);
+    menu_row_have[k] = y;
   }
-  menu_rle_src[k] = rle;
-  menu_rle_n[k] = n;
-  menu_row_have[k] = -1;
-  return r == rows && px == (unsigned)rows * ML_W;
+  return out;
 }
 
-static const uint8_t *menu_row(int k, int y) {
-  unsigned char *out = menu_mem + (k ? MO_F : MO_L);
-  int r = y - (k ? ML_F_Y0 : ML_L_Y0);
-  if (r == menu_row_have[k])
-    return out;
-  uint32_t e = ((const uint32_t *)(menu_mem + (k ? MO_FIDX : MO_LIDX)))[r];
-  const unsigned char *s = menu_rle_src[k];
-  unsigned i = e >> 8, skip = e & 0xFF, o = 0, n = menu_rle_n[k];
-  while (o < ML_W * 2 && i + 2 < n) {
-    unsigned run = s[i] + 1u - skip;
-    unsigned char a = s[i + 1], g = s[i + 2];
-    skip = 0;
-    while (run-- && o < ML_W * 2) {
-      out[o++] = a;
-      out[o++] = g;
-    }
-    i += 3;
+/* At a press, in new working memory: the plugin's art, or the built-in. */
+static void menu_rows_use(void) {
+  menu_row_have[0] = menu_row_have[1] = -1;
+  if (menu_art_ok) {
+    menu_rows_data = menu_store.data;
+    menu_rows_off = menu_store.off;
+    menu_rows_len = menu_store.len;
+    menu_sc = &menu_scene;
+  } else {
+    menu_rows_data = menu_en_rows;
+    menu_rows_off = menu_en_off;
+    menu_rows_len = sizeof(menu_en_rows);
+    menu_sc = &menu_en_scene;
   }
-  while (o < ML_W * 2) /* short: transparent (the index checked it covers) */
-    out[o++] = 0;
-  menu_row_have[k] = r;
-  return out;
+}
+/* the icon to draw, or NULL */
+static const uint32_t *menu_icon(void) {
+  return menu_icon_ok && menu_sc->icon[2] && menu_icon_s == menu_sc->icon[2]
+             ? (const uint32_t *)(menu_art_mem + ART_ICON)
+             : NULL;
 }
 
 /* the built-in screen: English rows, no icon or name */
 static void menu_builtin(void) {
   menu_art_ok = 0;
   menu_icon_ok = 0;
-  menu_art_style = 0;
-  menu_x0 = 260;
-  menu_x1 = 700;
-  for (int k = 0; k < 2; k++) {
-    menu_art[k].len = menu_art[k].run = 0;
-    menu_art[k].done = menu_art[k].full = 0;
-    menu_art[k].next_y = k ? ML_F_Y0 : ML_L_Y0;
-  }
+  menu_next_row = 0;
 }
 
-static int menu_art_flush(int k) {
-  if (!menu_art[k].run)
-    return 1;
-  unsigned char *o = menu_art_mem + (k ? ART_RLE_F : ART_RLE_L) + menu_art[k].len;
-  if (menu_art[k].len + 3 > menu_art[k].cap) {
-    menu_art[k].full = 1;
-    return 0;
-  }
-  o[0] = (unsigned char)(menu_art[k].run - 1);
-  o[1] = menu_art[k].a;
-  o[2] = menu_art[k].g;
-  menu_art[k].len += 3;
-  menu_art[k].run = 0;
-  return 1;
-}
-
-/* Band y .. y + rows - 1 of L (k 0) or F (1), from the plugin: 0, or -2 out
- * of order, -4 unreadable, -6 too big compressed (the plugin then sends
- * the built-in screen again). */
+/* Rows y .. y + rows - 1 of L (k 0) or F (1), from the plugin: 0, or -2 out
+ * of order, -4 unreadable, -6 too big packed (the plugin then draws
+ * something simpler). */
 static int menu_art_band(int k, int y, int rows, const unsigned char *px) {
-  static unsigned char line[ML_W * 2];
-  int b0 = k ? ML_F_Y0 : ML_L_Y0, bh = k ? ML_F_H : ML_L_H;
-  if (y == b0) { /* a new layer */
+  uint32_t *line = (uint32_t *)(menu_art_mem + ART_LINE);
+  if (!k && y == 0) { /* new art */
     menu_art_ok = 0;
-    menu_art[k].len = menu_art[k].run = 0;
-    menu_art[k].done = menu_art[k].full = 0;
-    menu_art[k].next_y = b0;
+    menu_next_row = 0;
+    menu_store.data = menu_art_mem + ART_ROWS;
+    menu_store.off = (uint32_t *)(menu_art_mem + ART_OFF);
+    menu_store.cap = ART_ROWS_MAX;
+    menu_store.len = menu_store.last = 0;
   }
-  if (y != menu_art[k].next_y || menu_art[k].done)
+  if (menu_art_ok || k * ML_H + y != menu_next_row)
     return -2;
   for (int r = 0; r < rows; r++) {
-    if (ksceKernelCopyFromUser(line, px + (SceSize)r * ML_W * 2, sizeof(line)) < 0)
+    if (ksceKernelCopyFromUser(line, px + (SceSize)r * ML_W * 4, ML_W * 4) < 0)
       return -4;
-    for (int x = 0; x < ML_W; x++) {
-      unsigned char a = line[x * 2], g = line[x * 2 + 1];
-      if (menu_art[k].run && menu_art[k].run < 256 && a == menu_art[k].a && g == menu_art[k].g) {
-        menu_art[k].run++;
-        continue;
-      }
-      if (!menu_art_flush(k))
-        return -6;
-      menu_art[k].a = a;
-      menu_art[k].g = g;
-      menu_art[k].run = 1;
-    }
-  }
-  menu_art[k].next_y = y + rows;
-  if (menu_art[k].next_y == b0 + bh) {
-    if (!menu_art_flush(k))
+    if (ml_store_row(&menu_store, menu_next_row, line) < 0) {
+      menu_next_row = -1; /* only new art now */
       return -6;
-    menu_art[k].done = 1;
+    }
+    menu_next_row++;
   }
   return 0;
 }
@@ -573,17 +509,7 @@ static int menu_work_get(void) {
     return 0;
   }
   menu_mem = menu_work_base;
-  int ok = menu_art_ok && menu_row_index(0, menu_art_mem + ART_RLE_L, menu_art[0].len) &&
-           menu_row_index(1, menu_art_mem + ART_RLE_F, menu_art[1].len);
-  ml_style = ok ? menu_art_style : 0;
-  if (!ok) { /* the built-in rows (their span too) */
-    if (menu_art_ok) {
-      menu_x0 = 260;
-      menu_x1 = 700;
-    }
-    menu_row_index(0, menu_l_rle, sizeof(menu_l_rle));
-    menu_row_index(1, menu_f_rle, sizeof(menu_f_rle));
-  }
+  menu_rows_use();
   return 1;
 }
 
@@ -625,26 +551,18 @@ static int menu_screens_get(void) {
   {
     SceUID us = menu_fb_alloc("rtl_ps_menu", MENU_FB_AREA, 64);
     if (us >= 0) {
-      SceSize st = MENU_STAGE_FULL;
-      SceUID uw = ksceKernelAllocMemBlock("rtl_ps_menu_work", SCE_KERNEL_MEMBLOCK_TYPE_KERNEL_ROOT_RW,
-                                          MENU_MEM_SIZE + st, NULL);
-      if (uw < 0) {
-        st = 0; /* moves drawn on screen */
-        uw = ksceKernelAllocMemBlock("rtl_ps_menu_work", SCE_KERNEL_MEMBLOCK_TYPE_KERNEL_ROOT_RW, MENU_MEM_SIZE, NULL);
-      }
+      SceUID uw = ksceKernelAllocMemBlock("rtl_ps_menu_work", SCE_KERNEL_MEMBLOCK_TYPE_KERNEL_ROOT_RW, MENU_MEM_SIZE, NULL);
       void *bs = NULL, *bw = NULL;
       uintptr_t ps = 0;
       if (uw >= 0 && ksceKernelGetMemBlockBase(us, &bs) >= 0 && ksceKernelVAtoPA(bs, &ps) >= 0 &&
           ksceKernelGetMemBlockBase(uw, &bw) >= 0) {
-        if (!st)
-          mi_fb_kind |= 8;
+        mi_fb_kind |= 8; /* moves drawn on screen */
         menu_fb_uid = us;
         menu_fb2_uid = -1;
         menu_work_uid = uw;
         menu_half = MENU_SIZE_FULL;
         menu_fb_area = MENU_FB_AREA;
         menu_work_base = bw;
-        menu_stage = st ? (uint32_t *)((char *)bw + MENU_MEM_SIZE) : NULL;
         menu_fb_pa = menu_fb2_pa = ps;
         menu_black_ok = 0;
         menu_front = bs;
@@ -659,18 +577,15 @@ static int menu_screens_get(void) {
       mi_fb_kind = 0;
     }
   }
-  /* full size with the off-screen area, without it, then three-quarter
-   * size and half size the same, each in one block */
-  static const struct { SceSize area, stage; int half; } tier[6] = {
-      {MENU_FB_AREA, MENU_STAGE_FULL, MENU_SIZE_FULL}, {MENU_FB_AREA, 0, MENU_SIZE_FULL},
-      {MENU_MID_AREA, MENU_STAGE_MID, MENU_SIZE_MID},  {MENU_MID_AREA, 0, MENU_SIZE_MID},
-      {MENU_HALF_AREA, MENU_STAGE_HALF, MENU_SIZE_HALF}, {MENU_HALF_AREA, 0, MENU_SIZE_HALF}};
+  /* full size, then three-quarter and half size, each in one block with the
+   * working memory */
+  static const struct { SceSize area; int half; } tier[3] = {
+      {MENU_FB_AREA, MENU_SIZE_FULL}, {MENU_MID_AREA, MENU_SIZE_MID}, {MENU_HALF_AREA, MENU_SIZE_HALF}};
   SceUID u1 = -1;
   int i;
-  for (i = 0; i < 6 && u1 < 0; i++)
-    u1 = menu_fb_alloc(tier[i].half ? "rtl_ps_menu_small" : "rtl_ps_menu", tier[i].area + MENU_MEM_SIZE + tier[i].stage,
-                       (tier[i].half == MENU_SIZE_HALF ? 4 : tier[i].half == MENU_SIZE_MID ? 16 : 0) |
-                           (tier[i].stage ? 0 : 8));
+  for (i = 0; i < 3 && u1 < 0; i++)
+    u1 = menu_fb_alloc(tier[i].half ? "rtl_ps_menu_small" : "rtl_ps_menu", tier[i].area + MENU_MEM_SIZE,
+                       (tier[i].half == MENU_SIZE_HALF ? 4 : tier[i].half == MENU_SIZE_MID ? 16 : 0) | 8);
   if (u1 < 0)
     return 0;
   i--;
@@ -687,7 +602,6 @@ static int menu_screens_get(void) {
   menu_fb_area = tier[i].area;
   menu_work_uid = -1;
   menu_work_base = (unsigned char *)b1 + tier[i].area;
-  menu_stage = tier[i].stage ? (uint32_t *)((char *)b1 + tier[i].area + MENU_MEM_SIZE) : NULL;
   menu_fb_pa = menu_fb2_pa = p1;
   menu_black_ok = 0;
   menu_front = b1;
@@ -730,7 +644,6 @@ static void menu_screens_tidy(void) {
   menu_work_base = NULL;
   menu_work_uid = -1;
   menu_fb_area = 0;
-  menu_stage = NULL;
   menu_fb = menu_fb2 = NULL;
   menu_front = NULL;
   menu_fb_pa = menu_fb2_pa = 0;
@@ -770,7 +683,7 @@ static int menu_capture(void) {
         return RTL_MENU_BG_READ;
       ml_grid_add(sums, gy, row, w, fmt != SCE_DISPLAY_PIXELFORMAT_A8B8G8R8);
     }
-  ml_grid_finish(sums, menu_mem + MO_GRID, menu_mem + MO_GTMP);
+  ml_grid_finish(sums, menu_mem + MO_GRID, menu_mem + MO_GTMP, menu_art_ok ? &menu_scene : &menu_en_scene);
   return RTL_MENU_BG_OK;
 }
 
@@ -784,7 +697,7 @@ static void menu_paint2(void *fb, void *fb2, int y0, int y1, int xa, int xb) {
   if (!menu_mem)
     return;
   const uint8_t *grid = menu_bg == RTL_MENU_BG_OK ? menu_mem + MO_GRID : NULL;
-  const uint32_t *icon = menu_icon_ok ? (const uint32_t *)(menu_art_mem + ART_ICON) : NULL;
+  const uint32_t *icon = menu_icon();
   if (menu_half) { /* full-size rows a group at a time into the strip, then shrunk */
     uint32_t *strip = (uint32_t *)(menu_mem + MO_STRIP), *h = fb;
     int g = menu_sz_g(), o = menu_sz_o(), pitch = menu_fb_pitch();
@@ -795,8 +708,8 @@ static void menu_paint2(void *fb, void *fb2, int y0, int y1, int xa, int xb) {
     menu_strip = 1;
     for (int y = y0; y < y1; y += g) {
       menu_strip_y = y;
-      ml_compose(strip, NULL, y, y + g, xa, xb, grid, menu_mem + MO_L, menu_mem + MO_F, icon, menu_focus,
-                 menu_mem + MO_SCRATCH);
+      ml_compose(strip, NULL, y, y + g, xa, xb, grid, (const uint32_t *)(menu_mem + MO_L), (const uint32_t *)(menu_mem + MO_F), icon, menu_focus,
+                 menu_sc, menu_mem + MO_SCRATCH);
       for (int r = 0; r < o; r++) {
         int oy = y / g * o + r;
         uint32_t *d = menu_to.p ? menu_to.p + (oy - menu_to.oy) * menu_to.stride - menu_to.ox : h + oy * pitch;
@@ -834,17 +747,14 @@ static void menu_paint2(void *fb, void *fb2, int y0, int y1, int xa, int xb) {
       menu_flush(h + y0 / g * o * pitch, (unsigned)((y1 - y0) / g * o * pitch * 4));
     return; /* one screen: no second */
   }
-  ml_compose(fb, fb2, y0, y1, xa, xb, grid, menu_mem + MO_L, menu_mem + MO_F, icon, menu_focus,
-             menu_mem + MO_SCRATCH);
+  ml_compose(fb, fb2, y0, y1, xa, xb, grid, (const uint32_t *)(menu_mem + MO_L), (const uint32_t *)(menu_mem + MO_F), icon, menu_focus,
+             menu_sc, menu_mem + MO_SCRATCH);
   if (menu_to.p)
     return; /* copied onto the screen and flushed by the caller */
   menu_flush((uint32_t *)fb + y0 * ML_W, (unsigned)((y1 - y0) * ML_W * 4));
   if (fb2)
     menu_flush((uint32_t *)fb2 + y0 * ML_W, (unsigned)((y1 - y0) * ML_W * 4));
 }
-
-/* a highlight move: only the rows' width changes */
-static void menu_paint(void *fb, int y0, int y1) { menu_paint2(fb, NULL, y0, y1, menu_x0 - 4, menu_x1 + 4); }
 
 static void *menu_back(void) { return menu_front == menu_fb ? menu_fb2 : menu_fb; }
 
@@ -853,31 +763,7 @@ static void menu_paint_all(void) {
   SceUInt64 t0 = now_us();
   menu_front = menu_fb;
   menu_paint2(menu_fb, menu_fb2 != menu_fb ? menu_fb2 : NULL, 0, ML_H, 0, ML_W);
-  menu_sync_y0 = -1;
   mi_compose_us = (unsigned)(now_us() - t0);
-}
-
-/* The hidden screen catches up with the rows the last move changed (one
- * poll later: by then the display has taken the other). */
-static void menu_sync(void) {
-  if (menu_sync_y0 < 0 || menu_fb2 == menu_fb) { /* one screen: nothing behind */
-    menu_sync_y0 = -1;
-    return;
-  }
-  menu_paint(menu_back(), menu_sync_y0, menu_sync_y1);
-  menu_sync_y0 = -1;
-}
-
-/* the columns a highlight move from item f0 to f1 changes: the rows' span,
- * or (style 1) from one box to the other */
-static void menu_move_span(int f0, int f1, int *x0, int *x1) {
-  if (!ml_style) {
-    *x0 = menu_x0;
-    *x1 = menu_x1;
-    return;
-  }
-  *x0 = ml_ix[f0][0] < ml_ix[f1][0] ? ml_ix[f0][0] : ml_ix[f1][0];
-  *x1 = ml_ix[f0][1] > ml_ix[f1][1] ? ml_ix[f0][1] : ml_ix[f1][1];
 }
 
 static void menu_set_focus(int f) {
@@ -888,45 +774,10 @@ static void menu_set_focus(int f) {
     return;
   }
   SceUInt64 t0 = now_us();
-  menu_sync();
-  int a = ml_item_top(menu_focus) - 4, b = ml_item_top(f) - 4, h = ml_item_h() + 8, sx0, sx1;
-  menu_move_span(menu_focus, f, &sx0, &sx1);
+  const int *a = menu_sc->box[menu_focus], *b = menu_sc->box[f];
   menu_focus = f;
-  int g = menu_sz_g(), o = menu_sz_o();
-  int xa = (sx0 - 4) & ~(g > 2 ? g - 1 : 1), xb = (sx1 + 4 + (g > 2 ? g - 1 : 1)) & ~(g > 2 ? g - 1 : 1);
-  if (xa < 0)
-    xa = 0;
-  if (xb > ML_W)
-    xb = ML_W;
-  if (menu_stage && menu_fb2 == menu_fb && xb - xa <= MENU_STAGE_W) {
-    /* both rows off the screen, then copied on at once: the change is instant.
-     * Each band in whole groups of full-size pixels (smaller screens). */
-    int ow = (xb - xa) / g * o, pitch = menu_fb_pitch();
-    int ys[2] = {a & ~(g - 1), b & ~(g - 1)}, ye[2] = {(a + h + g - 1) & ~(g - 1), (b + h + g - 1) & ~(g - 1)};
-    int oh[2] = {(ye[0] - ys[0]) / g * o, (ye[1] - ys[1]) / g * o};
-    uint32_t *st[2] = {menu_stage, menu_stage + ow * oh[0]}, *scr = menu_fb;
-    for (int k = 0; k < 2; k++) {
-      menu_to.p = st[k];
-      menu_to.stride = ow;
-      menu_to.ox = xa / g * o;
-      menu_to.oy = ys[k] / g * o;
-      menu_paint2(menu_fb, NULL, ys[k], ye[k], xa, xb); /* k 0: the old row, plain; 1: the new one */
-    }
-    menu_to.p = NULL;
-    for (int k = 0; k < 2; k++)
-      for (int r = 0; r < oh[k]; r++)
-        memcpy(scr + (ys[k] / g * o + r) * pitch + xa / g * o, st[k] + r * ow, (SceSize)ow * 4);
-    for (int k = 0; k < 2; k++)
-      menu_flush(scr + (ys[k] / g * o) * pitch, (unsigned)(oh[k] * pitch * 4));
-    mi_move_us = (unsigned)(now_us() - t0);
-    return;
-  }
-  void *back = menu_back();
-  menu_paint(back, a, a + h); /* the old row, plain */
-  menu_paint(back, b, b + h); /* the new one, highlighted */
-  menu_front = back;          /* the next frame shows it whole */
-  menu_sync_y0 = a < b ? a : b;
-  menu_sync_y1 = (a < b ? b : a) + h;
+  menu_paint2(menu_fb, NULL, a[1], a[3], a[0], a[2]); /* the old item, plain */
+  menu_paint2(menu_fb, NULL, b[1], b[3], b[0], b[2]); /* the new one, highlighted */
   mi_move_us = (unsigned)(now_us() - t0);
 }
 
@@ -1003,7 +854,7 @@ static void menu_touch(int live) {
     mi_touch_n = n;
     mi_touch_x = x;
     mi_touch_y = y;
-    row = ml_hit(x / 2, y / 2, menu_x0, menu_x1);
+    row = ml_hit(menu_sc, x / 2, y / 2);
   }
   if (!live) {
     prev_n = n > 0 ? -1 : 0; /* a finger already down: wait for it to lift */
@@ -1123,27 +974,18 @@ static void gf_free(void) {
 /* the rows of L and F (the plugin's, else the built-in ones) */
 static void gf_rows(void) {
   menu_mem = gf_mem;
-  int ok = menu_art_ok && menu_row_index(0, menu_art_mem + ART_RLE_L, menu_art[0].len) &&
-           menu_row_index(1, menu_art_mem + ART_RLE_F, menu_art[1].len);
-  ml_style = ok ? menu_art_style : 0;
-  if (!ok) {
-    if (menu_art_ok) {
-      menu_x0 = 260;
-      menu_x1 = 700;
-    }
-    menu_row_index(0, menu_l_rle, sizeof(menu_l_rle));
-    menu_row_index(1, menu_f_rle, sizeof(menu_f_rle));
-  }
+  menu_rows_use();
 }
 static void gf_compose(uint32_t *buf, int y0, int y1, int xa, int xb) {
   menu_mem = gf_mem;
   const uint8_t *grid = menu_bg == RTL_MENU_BG_OK ? gf_mem + MO_GRID : NULL;
-  const uint32_t *icon = menu_icon_ok ? (const uint32_t *)(menu_art_mem + ART_ICON) : NULL;
+  const uint32_t *icon = menu_icon();
   menu_to.p = buf;
   menu_to.stride = xb - xa;
   menu_to.ox = xa;
   menu_to.oy = y0;
-  ml_compose(buf, NULL, y0, y1, xa, xb, grid, gf_mem + MO_L, gf_mem + MO_F, icon, menu_focus, gf_mem + MO_SCRATCH);
+  ml_compose(buf, NULL, y0, y1, xa, xb, grid, (const uint32_t *)(gf_mem + MO_L), (const uint32_t *)(gf_mem + MO_F), icon,
+             menu_focus, menu_sc, gf_mem + MO_SCRATCH);
   menu_to.p = NULL;
 }
 /* one 2 x 2 block's average (a8b8g8r8, rounded) */
@@ -1198,29 +1040,29 @@ static void gf_paint(int y0, int y1, int xa, int xb) {
 static void gf_set_focus(int f) {
   if (f < 0 || f >= ML_ROWS || f == menu_focus)
     return;
-  int a = ml_item_top(menu_focus) - 4, b = ml_item_top(f) - 4, h = ml_item_h() + 8, sx0, sx1;
-  if (gf_sc == 2) { /* whole 2 x 2 blocks */
-    a &= ~1;
-    b &= ~1;
-    h = (h + 2) & ~1;
+  /* the old item and the new one: each its own box, whole 2 x 2 blocks if
+   * the menu is shrunk onto a small frame */
+  int b[2][4], w[2], n[2];
+  for (int k = 0; k < 2; k++) {
+    const int *s = menu_sc->box[k ? f : menu_focus];
+    b[k][0] = s[0] & ~1;
+    b[k][1] = gf_sc == 2 ? s[1] & ~1 : s[1];
+    b[k][2] = (s[2] + 1) & ~1;
+    b[k][3] = gf_sc == 2 ? (s[3] + 1) & ~1 : s[3];
+    w[k] = b[k][2] - b[k][0];
+    n[k] = w[k] * (b[k][3] - b[k][1]);
   }
-  menu_move_span(menu_focus, f, &sx0, &sx1);
   menu_focus = f;
-  int xa = (sx0 - 4) & ~1, xb = (sx1 + 5) & ~1;
-  if (xa < 0)
-    xa = 0;
-  if (xb > ML_W)
-    xb = ML_W;
-  int w = xb - xa;
-  if (gf_stage && (SceSize)2 * h * w * 4 <= gf_stage_bytes && a >= 0 && b >= 0 && a + h <= ML_H && b + h <= ML_H) {
-    /* both rows composed first, then copied on together: the change is instant */
-    gf_compose(gf_stage, a, a + h, xa, xb);
-    gf_compose(gf_stage + h * w, b, b + h, xa, xb);
-    gf_copy(gf_stage, a, a + h, xa, xb);
-    gf_copy(gf_stage + h * w, b, b + h, xa, xb);
+  if (gf_stage && (SceSize)(n[0] + n[1]) * 4 <= gf_stage_bytes) {
+    /* both composed first, then copied on together: the change is instant */
+    uint32_t *st[2] = {gf_stage, gf_stage + n[0]};
+    for (int k = 0; k < 2; k++)
+      gf_compose(st[k], b[k][1], b[k][3], b[k][0], b[k][2]);
+    for (int k = 0; k < 2; k++)
+      gf_copy(st[k], b[k][1], b[k][3], b[k][0], b[k][2]);
   } else {
-    gf_paint(a, a + h, xa, xb);
-    gf_paint(b, b + h, xa, xb);
+    for (int k = 0; k < 2; k++)
+      gf_paint(b[k][1], b[k][3], b[k][0], b[k][2]);
   }
 }
 /* the menu over the paused game: 1 = drawn (960 x 544, or 480 x 272 at half size) */
@@ -1332,8 +1174,7 @@ static void ig_start(void) {
     menu_half = MENU_SIZE_HALF;
     menu_fb_area = MENU_HALF_AREA;
     menu_work_base = NULL;
-    menu_stage = NULL;
-    menu_fb_pa = menu_fb2_pa = pa;
+      menu_fb_pa = menu_fb2_pa = pa;
     menu_black_ok = 0;
     menu_front = b;
     menu_fb2 = b;
@@ -1354,7 +1195,8 @@ static void ig_start(void) {
   menu_strip = 1;
   for (int y = 0; y < ML_H; y += 2) {
     menu_strip_y = y;
-    ml_compose(strip, NULL, y, y + 2, 0, ML_W, grid, NULL, NULL, NULL, -1, gf_mem + MO_SCRATCH);
+    ml_compose(strip, NULL, y, y + 2, 0, ML_W, grid, NULL, NULL, NULL, -1, menu_art_ok ? &menu_scene : &menu_en_scene,
+               gf_mem + MO_SCRATCH);
     uint32_t *d = fb + (y >> 1) * MENU_HP;
     for (int x = 0; x < ML_W; x += 2)
       d[x >> 1] = gf_avg4(strip[x], strip[x + 1], strip[ML_W + x], strip[ML_W + x + 1]);
@@ -1734,7 +1576,6 @@ static void menu_poll(void) {
     menu_on = 0;
     return;
   }
-  menu_sync();
   if (!menu_flipped && t - menu_since >= MENU_FLIP_US) {
     /* Show the other screen once (both hold the same picture): measured
      * 1.11, the first one shown stayed black until a D-pad move switched
@@ -1800,8 +1641,6 @@ static void menu_install(void) {
   if (menu_art_uid < 0 || ksceKernelGetMemBlockBase(menu_art_uid, &mb) < 0)
     return;
   menu_art_mem = mb;
-  menu_art[0].cap = ART_L_MAX;
-  menu_art[1].cap = ART_F_MAX;
   menu_builtin();
   uintptr_t f = 0;
   if (module_get_export_func(KERNEL_PID, "SceSysmem", 0x6F25E18A, 0x605275F8, &f) >= 0 && f)
@@ -1871,68 +1710,49 @@ int rtlMenuArm(int pid) {
   return r;
 }
 
-/* 1.7: the plugin's art (hide_livearea.h): RTL_MENU_LAYER_L / _F (screen
- * rows y .. y + rows - 1, ML_W x 2 bytes each), _ICON (128 x 128 x 4),
- * _BUILTIN (the built-in screen again), _SPAN (rows from x = y to rows).
+/* 1.7: the plugin's art (hide_livearea.h): RTL_MENU_LAYER_L2 / _F2 (screen
+ * rows y .. y + rows - 1, ML_W x 4 bytes each), _ICON (y x y x 4), _SCENE
+ * (an MlScene: the art is whole, use it), _BUILTIN (the built-in screen
+ * again). The ones before 1.3.0 are refused: a plugin older than this one
+ * then shows the built-in screen.
  * Four arguments at most: a call from user space passes only r0-r3. */
 int rtlMenuLayer(int which, int y, int rows, const void *px) {
   uint32_t state;
   ENTER_SYSCALL(state);
   int r = -1;
   if (shell_pid && ksceKernelGetProcessId() == shell_pid && menu_art_mem) {
-    unsigned char *dst = NULL;
-    SceSize len = 0;
     r = 0;
     if (menu_on || menu_mem) {
       r = -5; /* the menu is using them */
-    } else if (which == RTL_MENU_LAYER_L || which == RTL_MENU_LAYER_F) {
-      int b0 = which == RTL_MENU_LAYER_L ? ML_L_Y0 : ML_F_Y0, bh = which == RTL_MENU_LAYER_L ? ML_L_H : ML_F_H;
-      if (!px || rows <= 0 || y < b0 || y + rows > b0 + bh)
+    } else if (which == RTL_MENU_LAYER_L2 || which == RTL_MENU_LAYER_F2) {
+      if (!px || rows <= 0 || rows > ML_H || y < 0 || y > ML_H - rows)
         r = -2;
       else
-        r = menu_art_band(which == RTL_MENU_LAYER_F, y, rows, px);
+        r = menu_art_band(which == RTL_MENU_LAYER_F2, y, rows, px);
     } else if (which == RTL_MENU_LAYER_ICON) {
-      if (!px)
+      if (!px || y < 1 || y > ML_ICON_S)
         r = -2;
-      else {
-        dst = menu_art_mem + ART_ICON;
-        len = ML_ICON_BYTES;
-      }
+      else if (ksceKernelCopyFromUser(menu_art_mem + ART_ICON, px, (SceSize)(y * y * 4)) < 0)
+        r = -4;
+      menu_icon_s = y;
+      menu_icon_ok = r == 0;
     } else if (which == RTL_MENU_LAYER_BUILTIN) {
       menu_builtin();
-    } else if (which == RTL_MENU_LAYER_ITEMS) {
-      int ix[ML_ROWS][2];
-      if (y != 1 || !px || !menu_art[0].done || !menu_art[1].done)
+    } else if (which == RTL_MENU_LAYER_SCENE) {
+      MlScene sc;
+      if (!px || rows != (int)sizeof(sc) || menu_next_row != 2 * ML_H)
         r = -2;
-      else if (ksceKernelCopyFromUser(ix, px, sizeof(ix)) < 0)
+      else if (ksceKernelCopyFromUser(&sc, px, sizeof(sc)) < 0)
         r = -4;
-      else {
-        for (int k = 0; k < ML_ROWS && !r; k++)
-          if (ix[k][0] < 0 || ix[k][1] > ML_W || ix[k][0] >= ix[k][1] || (k && ix[k][0] < ix[k - 1][1]))
-            r = -2;
-        if (!r) {
-          for (int k = 0; k < ML_ROWS; k++) {
-            ml_ix[k][0] = ix[k][0];
-            ml_ix[k][1] = ix[k][1];
-          }
-          menu_art_style = 1;
-        }
-      }
-    } else if (which == RTL_MENU_LAYER_SPAN) {
-      if (y < 0 || rows > ML_W || y >= rows || !menu_art[0].done || !menu_art[1].done)
+      else if (!ml_scene_ok(&sc))
         r = -2;
       else {
-        menu_x0 = y;
-        menu_x1 = rows;
+        menu_scene = sc;
         menu_art_ok = 1;
       }
     } else {
       r = -2;
     }
-    if (dst && ksceKernelCopyFromUser(dst, px, len) < 0)
-      r = -4;
-    else if (dst && which == RTL_MENU_LAYER_ICON)
-      menu_icon_ok = 1;
   }
   EXIT_SYSCALL(state);
   return r;
@@ -2006,7 +1826,7 @@ int rtlMenuInfo(int k) {
     case 8: r = (int)mi_move_us; break;
     case 9: r = mi_ly_min | mi_ly_max << 8 | mi_ly_src << 16; break;
     case 10: r = (int)mi_nomem; break;
-    case 11: r = (int)(menu_art[0].len | menu_art[1].len << 16); break;
+    case 11: r = menu_art_ok ? (int)menu_store.len : 0; break;
     case 12: r = mi_err_work; break;
     case 13: r = mi_err_fb; break;
     case 14: r = mi_fb_kind; break;

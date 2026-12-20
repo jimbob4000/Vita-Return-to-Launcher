@@ -102,6 +102,8 @@
  * are ignored: the finger or button that closed it. */
 #define INPUT_GRACE_MS   400
 
+#include "theme.c" /* 1.3.0: the PS menu's themes */
+
 typedef struct {
   char id[10];
 } Tid;
@@ -118,6 +120,7 @@ static struct {
   int input_cancels;
   int hide_livearea; /* use return-to-launcher-hide-livearea.skprx if installed */
   int ps_menu;       /* its PS menu (1.5+) in games the launcher started; 2: minimal (1.2.0) */
+  char ps_menu_theme[32]; /* 1.3.0: a folder in themes, or empty */
   int lockscreen;    /* LS_SYSTEM, LS_BOOT, LS_NEVER (lockscreen.c), at start only */
 } cfg;
 
@@ -329,7 +332,11 @@ static void config_kv(const char *k, int kl, const char *v, int vl) {
     cfg.hide_livearea = parse_uint(v, vl, 1) != 0;
   else if (key_is(k, kl, "ps_menu"))
     cfg.ps_menu = (int)parse_uint(v, vl, 1) == 2 ? 2 : parse_uint(v, vl, 1) != 0;
-  else if (key_is(k, kl, "lockscreen"))
+  else if (key_is(k, kl, "ps_menu_theme")) {
+    cfg.ps_menu_theme[0] = 0;
+    if (th_name_ok(v, vl))
+      th_str(cfg.ps_menu_theme, sizeof(cfg.ps_menu_theme), v, vl);
+  } else if (key_is(k, kl, "lockscreen"))
     cfg.lockscreen = ls_parse(v, vl);
 }
 
@@ -359,10 +366,10 @@ static int config_load(int verbose) {
   if (cfg.launch_window_ms > 15000)
     cfg.launch_window_ms = 15000;
   if (verbose) {
-    log_line("config: enabled=%d launchers=%d autoboot=%s skip=0x%X input_cancels=%d delay=%u lookback=%u window=%u hide=%d menu=%d lockscreen=%s",
+    log_line("config: enabled=%d launchers=%d autoboot=%s skip=0x%X input_cancels=%d delay=%u lookback=%u window=%u hide=%d menu=%d theme=%s lockscreen=%s",
              cfg.enabled, cfg.nlaunchers, cfg.autoboot.id[0] ? cfg.autoboot.id : "-",
              cfg.skip_button, cfg.input_cancels, cfg.return_delay_ms, cfg.skip_lookback_ms,
-             cfg.launch_window_ms, cfg.hide_livearea, cfg.ps_menu,
+             cfg.launch_window_ms, cfg.hide_livearea, cfg.ps_menu, cfg.ps_menu_theme[0] ? cfg.ps_menu_theme : "-",
              cfg.lockscreen == LS_BOOT ? "boot" : cfg.lockscreen == LS_NEVER ? "never" : "system");
     for (int i = 0; i < cfg.nlaunchers; i++)
       log_line("config: launcher %s", cfg.launchers[i].id);
@@ -736,8 +743,10 @@ static struct {
   int created_seen;   /* 1.2+: a new process followed the launcher's exit */
   SceUID m_pid;       /* 1.5+: the game the PS menu is armed for, 0 = none */
   int m_showing;
-  char m_art[10];     /* 1.6+: the title whose icon and name the menu has */
+  SceUID m_art;       /* 1.6+: the game whose art the menu has (1.3.0: its process, a theme is read at each start) */
   int m_art_style;    /* 1.2.0: and in which style (1 minimal) */
+  char m_art_theme[32]; /* 1.3.0: and the theme asked for */
+  int m_old_said;     /* 1.3.0: logged that the kernel plugin is too old for art */
   int m_off;          /* 1.11: told the kernel the menu is off (its screens go back) */
 } hide;
 
@@ -834,10 +843,13 @@ static void on_close_request(int kind, int arg) {
 #ifndef RTL_HOST_TEST
 #include "menu_art.c"
 #else
-static int menu_art_style_drawn = -1; /* the host test: the style asked for */
-static void menu_art(const char *id, int style) {
+static int menu_art_style_drawn = -1; /* the host test: what was asked for */
+static char menu_art_theme[32], menu_art_launcher[10];
+static void menu_art(const char *id, int style, const char *theme, const char *launcher) {
   (void)id;
   menu_art_style_drawn = style;
+  sceClibMemcpy(menu_art_theme, theme, sizeof(menu_art_theme));
+  sceClibMemcpy(menu_art_launcher, launcher, sizeof(menu_art_launcher));
   rtlMenuLayer(RTL_MENU_LAYER_BUILTIN, 0, 0, NULL);
 }
 #endif
@@ -958,12 +970,18 @@ static void menu_step(void) {
   } else if (cfg.ps_menu) {
     hide.m_off = 0;
   }
-  int style = cfg.ps_menu == 2 && hide.ver >= RTL_MENU_STYLE_VER;
-  if (want && hide.ver >= RTL_MENU_LAYER_VER &&
-      (sceClibStrncmp(hide.m_art, st.trk.id, 9) != 0 || hide.m_art_style != style)) {
-    menu_art(st.trk.id, style); /* its icon, name and labels, once per title (and style) */
-    sceClibMemcpy(hide.m_art, st.trk.id, sizeof(hide.m_art));
-    hide.m_art_style = style;
+  int style = cfg.ps_menu == 2;
+  if (want && hide.ver >= RTL_MENU_THEME_VER) {
+    if (hide.m_art != want || hide.m_art_style != style ||
+        sceClibStrncmp(hide.m_art_theme, cfg.ps_menu_theme, sizeof(hide.m_art_theme)) != 0) {
+      menu_art(st.trk.id, style, cfg.ps_menu_theme, st.ret_to.id); /* once each time a game starts (or the settings change) */
+      hide.m_art = want;
+      hide.m_art_style = style;
+      sceClibMemcpy(hide.m_art_theme, cfg.ps_menu_theme, sizeof(hide.m_art_theme));
+    }
+  } else if (want && !hide.m_old_said) {
+    hide.m_old_said = 1;
+    log_line("PS menu: the kernel plugin is older than this one: its plain English menu (update it in the app)");
   }
   if (want != hide.m_pid) {
     int r = rtlMenuArm(want);

@@ -23,7 +23,7 @@ $(BUILD)/$(TARGET).suprx: $(BUILD)/$(TARGET).velf
 $(BUILD)/$(TARGET).velf: $(BUILD)/$(TARGET).elf exports.yml
 	vita-elf-create -e exports.yml $< $@
 
-$(BUILD)/$(TARGET).elf: main.c lockscreen.c menu_art.c menu_draw.c png.c ../hide-livearea/menu_layers.h default_config.h ../VERSION $(HIDE)/hide_livearea.h $(HIDE)/build/stubs/libRtlHideLiveArea_stub_weak.a | $(BUILD)
+$(BUILD)/$(TARGET).elf: main.c lockscreen.c menu_art.c menu_draw.c theme.c png.c ../hide-livearea/menu_layers.h default_config.h ../VERSION $(HIDE)/hide_livearea.h $(HIDE)/build/stubs/libRtlHideLiveArea_stub_weak.a | $(BUILD)
 	$(CC) $(CFLAGS) $< $(LIBS) -o $@
 
 clean:

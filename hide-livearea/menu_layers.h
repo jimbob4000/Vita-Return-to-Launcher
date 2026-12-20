@@ -1,29 +1,30 @@
 /* 1.7: the PS menu's picture, built from layers. Plain C with no Vita
  * calls: the kernel plugin uses it, and so does the Mac preview
- * (../plugin/test/menu_preview.c), so what is previewed is what is drawn.
+ * (../plugin/test/theme_lib.c), so what is previewed is what is drawn.
  *
  *   background  the game's last frame, shrunk to a 120 x 68 grid by
  *               averaging, blurred, darkened (ml_grid_*), stretched back
  *               with bilinear filtering; black if it could not be read
- *   icon        128 x 128, premultiplied A8B8G8R8, a circle
- *   L           the name and the three rows (rows not highlighted)
- *   F           the three rows, highlighted
- * L and F hold two bytes a pixel: alpha, then grey premultiplied by alpha
- * (everything in them is black, white or grey). The highlighted row comes
- * from F, the rest from L. */
+ *               (1.3.0: how much blur and which overlay: MlScene)
+ *   L           everything, no item highlighted
+ *   F           the items highlighted: taken instead of L inside the
+ *               highlighted item's box, so it also holds whatever is under
+ *               the item there (a panel, lines)
+ *   icon        the game's icon, on top
+ * 1.3.0 (themes): L and F cover the whole screen, in colour: premultiplied
+ * A8B8G8R8 a pixel. Which boxes, which background and where the icon goes
+ * come from the plugin (MlScene): the layout is the theme's
+ * (../plugin/theme.c, ../plugin/menu_draw.c). */
 #ifndef MENU_LAYERS_H
 #define MENU_LAYERS_H
 #include <stdint.h>
 
-/* Row y of L or F (unpacked). The kernel plugin defines these before
- * including this file, to unpack one row at a time from the compressed
- * art (1.11: unpacked whole, L and F needed 1.2 MB at a PS press, more
- * than FAKE-08 leaves free). */
-#ifndef ML_L_ROW
-#define ML_L_ROW(L, y) ((L) + ((y) - ML_L_Y0) * ML_W * 2)
-#endif
-#ifndef ML_F_ROW
-#define ML_F_ROW(F, y) ((F) + ((y) - ML_F_Y0) * ML_W * 2)
+/* Row y of layer k (0 L, 1 F), unpacked: ML_W pixels. The kernel plugin
+ * defines this before including this file, to unpack one row at a time
+ * from the compressed art (1.11: unpacked whole, L and F needed 1.2 MB at
+ * a PS press, more than FAKE-08 leaves free). */
+#ifndef ML_ROW
+#define ML_ROW(layer, k, y) ((layer) + (y) * ML_W)
 #endif
 /* Where ml_compose writes row y (the kernel plugin's half-size screen:
  * two rows at a time into a strip, then shrunk). */
@@ -33,50 +34,147 @@
 
 #define ML_W 960
 #define ML_H 544
-/* layout (the plugin draws to the same numbers: hide_livearea.h) */
-#define ML_ICON_X 416
-#define ML_ICON_Y 50
-#define ML_ICON_S 128
-#define ML_NAME_Y 188 /* 40 high, baseline at +29 */
-#define ML_NAME_H 40
-#define ML_ROW_Y0 248 /* rows 68 high, 84 apart: 248, 332, 416 */
-#define ML_ROW_H 68
-#define ML_ROW_STEP 84
-#define ML_ROWS 3
-#define ML_LABEL_DY 14 /* label strip 40 high at row + 14, baseline at +28 */
-/* 1.2.0: the minimal style (ml_style 1, ps_menu=2): the three items side
- * by side in one row between two lines, button hints below, no icon or
- * name. All inside the bands below, so L and F keep their size. */
-#define ML_MIN_TITLE_Y 219 /* "Game paused": strip 40 high, baseline at 248 */
-#define ML_MIN_BOX_Y 280 /* the highlight box: 44 high */
-#define ML_MIN_BOX_H 44
-#define ML_MIN_LABEL_DY 1 /* label strip at box + 1: baseline at 309 (capitals centred) */
-#define ML_MIN_LINE_Y0 196
-#define ML_MIN_LINE_Y1 348
-#define ML_MIN_HINT_Y 481 /* hint strip 32 high, baseline at 505 */
-#define ML_MIN_HINT_H 32
-/* the bands L and F cover */
-#define ML_L_Y0 ML_NAME_Y
-#define ML_L_H (520 - ML_L_Y0) /* to 520 (1.2.0: the minimal style's hints; was 488) */
-#define ML_F_Y0 (ML_ROW_Y0 - 4)
-#define ML_F_H (2 * ML_ROW_STEP + ML_ROW_H + 8) /* 244 .. 488 */
-#define ML_L_BYTES (ML_W * ML_L_H * 2)
-#define ML_F_BYTES (ML_W * ML_F_H * 2)
+#define ML_ROWS 3 /* Resume, Quit, LiveArea: in this order for moves */
+#define ML_ICON_S 128 /* the game icon at most */
 #define ML_ICON_BYTES (ML_ICON_S * ML_ICON_S * 4)
 /* background */
 #define ML_GW 120
 #define ML_GH 68
 #define ML_CELL 8
-#define ML_DARK 79 /* of 256: blur, brightness -17 %, black at 63 % (the XD design) */
+#define ML_BLUR_MAX 4
 
-static inline int ml_row_top(int r) { return ML_ROW_Y0 + r * ML_ROW_STEP; }
+/* 1.3.0: the scene, from the theme (rtlMenuLayer RTL_MENU_LAYER_SCENE).
+ * Only ints: copied whole from the plugin, checked by ml_scene_ok. */
+typedef struct {
+  int box[ML_ROWS][4]; /* x0, y0, x1, y1: what a highlight changes */
+  int hit[ML_ROWS][4]; /* where a touch counts */
+  int icon[3];         /* the game icon: x, y, size; size 0: none */
+  int blur;            /* background: passes, 0 .. ML_BLUR_MAX */
+  int keep;            /* how much of the game's picture stays, 0 .. 256 */
+  int over[3];         /* the overlay's r, g, b, over the rest of it */
+} MlScene;
 
-/* The items' boxes: rows (style 0, from x0 .. x1) or one row (style 1,
- * each its own span, set by the plugin). */
-static int ml_style;
-static int ml_ix[ML_ROWS][2];
-static inline int ml_item_top(int r) { return ml_style ? ML_MIN_BOX_Y : ml_row_top(r); }
-static inline int ml_item_h(void) { return ml_style ? ML_MIN_BOX_H : ML_ROW_H; }
+static inline int ml_rect_ok(const int *r) {
+  return r[0] >= 0 && r[1] >= 0 && r[2] <= ML_W && r[3] <= ML_H && r[0] < r[2] && r[1] < r[3];
+}
+/* 1: safe to draw and to use (inside the screen, boxes apart) */
+static inline int ml_scene_ok(const MlScene *s) {
+  for (int i = 0; i < ML_ROWS; i++) {
+    if (!ml_rect_ok(s->box[i]) || !ml_rect_ok(s->hit[i]))
+      return 0;
+    for (int j = 0; j < i; j++)
+      if (s->box[i][0] < s->box[j][2] && s->box[j][0] < s->box[i][2] && s->box[i][1] < s->box[j][3] &&
+          s->box[j][1] < s->box[i][3])
+        return 0;
+  }
+  if (s->icon[2] && (s->icon[2] < 0 || s->icon[2] > ML_ICON_S || s->icon[0] < 0 || s->icon[1] < 0 ||
+                     s->icon[0] > ML_W - s->icon[2] || s->icon[1] > ML_H - s->icon[2]))
+    return 0;
+  if (s->blur < 0 || s->blur > ML_BLUR_MAX || s->keep < 0 || s->keep > 256)
+    return 0;
+  for (int c = 0; c < 3; c++)
+    if (s->over[c] < 0 || s->over[c] > 255)
+      return 0;
+  return 1;
+}
+
+/* ---- a row of L or F compressed on its own (1.3.0). Tokens, t first:
+ *   t < 0x80   t + 1 pixels of a, g (black, white, grey, premultiplied)
+ *   t < 0xC0   (t & 0x3F) + 1 pixels of r, g, b, a (premultiplied)
+ *   else       ((t & 0x3F) << 8 | next) + 1 clear pixels
+ * A row the same as the one above is kept once (its offset is). */
+#define ML_ROW_PACK_MAX (ML_W * 5)
+
+/* Packs px (ML_W pixels) into o: its bytes, or -1 if over cap. */
+static inline int ml_pack_row(const uint32_t *px, uint8_t *o, int cap) {
+  int n = 0, x = 0;
+  while (x < ML_W) {
+    uint32_t c = px[x];
+    unsigned a = c >> 24, r = c & 0xFF, g = (c >> 8) & 0xFF, b = (c >> 16) & 0xFF;
+    int grey = r == g && g == b, max = !a ? ML_W : grey ? 128 : 64, run = 1;
+    if (!a) { /* clear, whatever its colour */
+      while (x + run < ML_W && !(px[x + run] >> 24))
+        run++;
+    } else {
+      while (x + run < ML_W && run < max && px[x + run] == c)
+        run++;
+    }
+    int len = !a ? 2 : grey ? 3 : 5;
+    if (n + len > cap)
+      return -1;
+    if (!a) {
+      o[n] = (uint8_t)(0xC0 | (run - 1) >> 8);
+      o[n + 1] = (uint8_t)(run - 1);
+    } else if (grey) {
+      o[n] = (uint8_t)(run - 1);
+      o[n + 1] = (uint8_t)a;
+      o[n + 2] = (uint8_t)r;
+    } else {
+      o[n] = (uint8_t)(0x80 | (run - 1));
+      o[n + 1] = (uint8_t)r;
+      o[n + 2] = (uint8_t)g;
+      o[n + 3] = (uint8_t)b;
+      o[n + 4] = (uint8_t)a;
+    }
+    n += len;
+    x += run;
+  }
+  return n;
+}
+
+/* Where the packed rows are kept: L's then F's in one piece of memory,
+ * off[k * ML_H + y] each row's start. The same code on the Vita and in the
+ * Mac test. */
+typedef struct {
+  uint8_t *data;
+  uint32_t *off;
+  unsigned len, cap, last; /* last: the start of the last row kept */
+} MlStore;
+
+/* Adds row i (of 2 * ML_H, in order): 0, or -1 no room. */
+static inline int ml_store_row(MlStore *s, int i, const uint32_t *px) {
+  int n = ml_pack_row(px, s->data + s->len, (int)(s->cap - s->len));
+  if (n < 0)
+    return -1;
+  if (i && (int)(s->len - s->last) == n) { /* the same as the row before? */
+    int k = 0;
+    while (k < n && s->data[s->last + k] == s->data[s->len + k])
+      k++;
+    if (k == n) {
+      s->off[i] = s->last;
+      return 0;
+    }
+  }
+  s->off[i] = s->last = s->len;
+  s->len += (unsigned)n;
+  return 0;
+}
+
+/* Unpacks the row at s (at most n bytes) into out; short: clear. */
+static inline void ml_unpack_row(const uint8_t *s, unsigned n, uint32_t *out) {
+  unsigned i = 0;
+  int x = 0;
+  while (x < ML_W && i < n) {
+    unsigned t = s[i], run, len = t < 0x80 ? 3 : t < 0xC0 ? 5 : 2;
+    uint32_t c = 0;
+    if (i + len > n)
+      break;
+    if (t < 0x80) {
+      run = t + 1;
+      c = (uint32_t)s[i + 1] << 24 | s[i + 2] * 0x010101u;
+    } else if (t < 0xC0) {
+      run = (t & 0x3F) + 1;
+      c = (uint32_t)s[i + 4] << 24 | (uint32_t)s[i + 3] << 16 | (uint32_t)s[i + 2] << 8 | s[i + 1];
+    } else {
+      run = ((t & 0x3F) << 8 | s[i + 1]) + 1;
+    }
+    i += len;
+    while (run-- && x < ML_W)
+      out[x++] = c;
+  }
+  while (x < ML_W)
+    out[x++] = 0;
+}
 
 /* ---- background grid: sums of 8 samples a cell, from up to two source
  * rows a grid row; sums is ML_GW * ML_GH * 3 uint16. */
@@ -103,12 +201,13 @@ static inline void ml_grid_add(uint16_t *sums, int gy, const uint32_t *row, int 
     }
 }
 
-/* Averages (8 samples a cell), blurs twice with a 3 x 3 box, darkens:
- * out is ML_GW * ML_GH * 3 bytes; tmp the same size. */
-static inline void ml_grid_finish(const uint16_t *sums, uint8_t *out, uint8_t *tmp) {
+/* Averages (8 samples a cell), blurs `blur` times with a 3 x 3 box, then
+ * the overlay (keep of 256 of the picture stays): out is ML_GW * ML_GH * 3
+ * bytes; tmp the same size. */
+static inline void ml_grid_finish(const uint16_t *sums, uint8_t *out, uint8_t *tmp, const MlScene *sc) {
   for (int i = 0; i < ML_GW * ML_GH * 3; i++)
     out[i] = (uint8_t)((sums[i] + 4) >> 3);
-  for (int pass = 0; pass < 2; pass++) {
+  for (int pass = 0; pass < sc->blur; pass++) {
     for (int y = 0; y < ML_GH; y++)
       for (int x = 0; x < ML_GW; x++)
         for (int c = 0; c < 3; c++) {
@@ -127,33 +226,18 @@ static inline void ml_grid_finish(const uint16_t *sums, uint8_t *out, uint8_t *t
       out[i] = tmp[i];
   }
   for (int i = 0; i < ML_GW * ML_GH * 3; i++)
-    out[i] = (uint8_t)((out[i] * ML_DARK) >> 8);
+    out[i] = (uint8_t)((out[i] * sc->keep + sc->over[i % 3] * (256 - sc->keep)) >> 8);
 }
 
 /* ---- compose screen rows [y0, y1) into fb, and into fb2 too unless NULL
  * (A8B8G8R8, ML_W pitch). grid NULL: black. focus: the highlighted row
- * (from F), -1 none. Each row is built in `row` (ML_W pixels of ordinary
- * memory) and then copied out whole: the screens are in video memory,
- * which is slow to read back (1.7-dev1/1.8-dev1 built them in place: 356
- * ms for the screen on the Vita). The background is stretched in two
- * steps: between two grid rows once a screen row, then along it from a
- * table. */
+ * (from F inside its box), -1 none. L NULL: the background alone. Each row
+ * is built in `row` (ML_W pixels of ordinary memory) and then copied out
+ * whole: the screens are in video memory, which is slow to read back
+ * (1.7-dev1/1.8-dev1 built them in place: 356 ms for the screen on the
+ * Vita). The background is stretched in two steps: between two grid rows
+ * once a screen row, then along it from a table. */
 static inline unsigned ml_div255(unsigned v) { return (v + 128 + ((v + 128) >> 8)) >> 8; }
-
-static inline uint32_t ml_over_la(uint32_t px, const uint8_t *la) {
-  unsigned a = la[0], g = la[1];
-  if (!a)
-    return px;
-  if (a == 255)
-    return 0xFF000000u | g * 0x010101u;
-  unsigned ia = 255 - a;
-  unsigned r = ml_div255((px & 0xFF) * ia) + g, gg = ml_div255(((px >> 8) & 0xFF) * ia) + g,
-           b = ml_div255(((px >> 16) & 0xFF) * ia) + g;
-  if (r > 255) r = 255;
-  if (gg > 255) gg = 255;
-  if (b > 255) b = 255;
-  return 0xFF000000u | (b << 16) | (gg << 8) | r;
-}
 
 static inline uint32_t ml_over_argb(uint32_t px, uint32_t s) {
   unsigned a = s >> 24;
@@ -187,7 +271,8 @@ static inline void ml_bg_reset(void) {
 
 /* Columns xa .. xb - 1 only (a highlight move: the rows' width). */
 static inline void ml_compose(uint32_t *fb, uint32_t *fb2, int y0, int y1, int xa, int xb, const uint8_t *grid,
-                              const uint8_t *L, const uint8_t *F, const uint32_t *icon, int focus, void *scratch) {
+                              const uint32_t *L, const uint32_t *F, const uint32_t *icon, int focus,
+                              const MlScene *sc, void *scratch) {
   if (xa < 0)
     xa = 0;
   if (xb > ML_W)
@@ -234,33 +319,35 @@ static inline void ml_compose(uint32_t *fb, uint32_t *fb2, int y0, int y1, int x
       for (int x = xa; x < xb; x++)
         row[x] = bg[x];
     } else {
+      /* no picture: the overlay over black */
+      unsigned k = 256 - (unsigned)sc->keep;
+      uint32_t c = 0xFF000000u | ((unsigned)sc->over[2] * k >> 8) << 16 | ((unsigned)sc->over[1] * k >> 8) << 8 |
+                   ((unsigned)sc->over[0] * k >> 8);
       for (int x = xa; x < xb; x++)
-        row[x] = 0xFF000000u;
+        row[x] = c;
     }
-    if (icon && y >= ML_ICON_Y && y < ML_ICON_Y + ML_ICON_S) {
-      const uint32_t *s = icon + (y - ML_ICON_Y) * ML_ICON_S;
-      for (int x = 0; x < ML_ICON_S; x++)
-        if (ML_ICON_X + x >= xa && ML_ICON_X + x < xb)
-          row[ML_ICON_X + x] = ml_over_argb(row[ML_ICON_X + x], s[x]);
-    }
-    const uint8_t *la = 0, *lf = 0;
-    int fa = 0, fb_ = 0; /* style 1: F only in the focused box's columns */
-    if (focus >= 0 && F && y >= ml_item_top(focus) - 4 && y < ml_item_top(focus) + ml_item_h() + 4 &&
-        y >= ML_F_Y0 && y < ML_F_Y0 + ML_F_H) {
-      if (!ml_style) {
-        la = ML_F_ROW(F, y);
-      } else {
-        fa = ml_ix[focus][0] - 4;
-        fb_ = ml_ix[focus][1] + 4;
-        lf = ML_F_ROW(F, y);
+    if (L) {
+      const uint32_t *p = ML_ROW(L, 0, y);
+      int fa = xb, fe = xb; /* F's columns in this row */
+      if (focus >= 0 && y >= sc->box[focus][1] && y < sc->box[focus][3]) {
+        fa = sc->box[focus][0] < xa ? xa : sc->box[focus][0] > xb ? xb : sc->box[focus][0];
+        fe = sc->box[focus][2] < fa ? fa : sc->box[focus][2] > xb ? xb : sc->box[focus][2];
+      }
+      for (int x = xa; x < fa; x++)
+        row[x] = ml_over_argb(row[x], p[x]);
+      for (int x = fe; x < xb; x++)
+        row[x] = ml_over_argb(row[x], p[x]);
+      if (fa < fe) {
+        p = ML_ROW(F, 1, y);
+        for (int x = fa; x < fe; x++)
+          row[x] = ml_over_argb(row[x], p[x]);
       }
     }
-    if (!la && L && y >= ML_L_Y0 && y < ML_L_Y0 + ML_L_H)
-      la = ML_L_ROW(L, y);
-    for (int x = xa; x < xb; x++) {
-      const uint8_t *p = lf && x >= fa && x < fb_ ? lf + x * 2 : la ? la + x * 2 : 0;
-      if (p && p[0])
-        row[x] = ml_over_la(row[x], p);
+    if (icon && y >= sc->icon[1] && y < sc->icon[1] + sc->icon[2]) {
+      const uint32_t *s = icon + (y - sc->icon[1]) * sc->icon[2];
+      for (int x = 0; x < sc->icon[2]; x++)
+        if (sc->icon[0] + x >= xa && sc->icon[0] + x < xb)
+          row[sc->icon[0] + x] = ml_over_argb(row[sc->icon[0] + x], s[x]);
     }
     uint32_t *d = ML_DST_ROW(fb, y), *d2 = fb2 ? ML_DST_ROW(fb2, y) : 0;
     for (int x = xa; x < xb; x++)
@@ -271,21 +358,10 @@ static inline void ml_compose(uint32_t *fb, uint32_t *fb2, int y0, int y1, int x
   }
 }
 
-/* The item at screen (x, y), or -1; rows span x0 .. x1 (style 0). Style 1:
- * the box's columns, and a little above and below it (a finger). */
-static inline int ml_hit(int x, int y, int x0, int x1) {
-  if (ml_style) {
-    if (y < ML_MIN_BOX_Y - 20 || y >= ML_MIN_BOX_Y + ML_MIN_BOX_H + 20)
-      return -1;
-    for (int r = 0; r < ML_ROWS; r++)
-      if (x >= ml_ix[r][0] && x < ml_ix[r][1])
-        return r;
-    return -1;
-  }
-  if (x < x0 || x >= x1)
-    return -1;
+/* The item at screen (x, y), or -1. */
+static inline int ml_hit(const MlScene *sc, int x, int y) {
   for (int r = 0; r < ML_ROWS; r++)
-    if (y >= ml_row_top(r) && y < ml_row_top(r) + ML_ROW_H)
+    if (x >= sc->hit[r][0] && x < sc->hit[r][2] && y >= sc->hit[r][1] && y < sc->hit[r][3])
       return r;
   return -1;
 }

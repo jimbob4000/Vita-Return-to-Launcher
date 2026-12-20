@@ -83,37 +83,38 @@ int rtlMenuPoll(void);
 #define RTL_MENU_SHOWING  0x100
 
 /* 0x0107: the menu's art. The screen is the game's last frame (blurred,
- * darkened) under layers the plugin draws: see menu_layers.h for the layout
- * and formats. rtlMenuLayer(which, y, rows, px):
- *   RTL_MENU_LAYER_L / _F  screen rows y .. y + rows - 1 of layer L (name,
- *                          rows) or F (rows highlighted): ML_W x 2 bytes
- *                          a pixel (alpha, premultiplied grey)
- *   RTL_MENU_LAYER_ICON    128 x 128 premultiplied A8B8G8R8 (y, rows unused)
+ * darkened) under layers the plugin draws: see menu_layers.h for what they
+ * are and their format. rtlMenuLayer(which, y, rows, px), since 0x0110
+ * (1.3.0, themes), in this order:
  *   RTL_MENU_LAYER_BUILTIN the built-in screen again (English, no icon)
- *   RTL_MENU_LAYER_SPAN    the rows span x = y .. rows (for touch)
- * 0, or < 0: -2 bad arguments (L and F: also out of order), -4 copy
- * failed, -5 the menu is showing, -6 L or F too big to keep (1.11: kept
- * compressed; the built-in screen stays).
+ *   RTL_MENU_LAYER_ICON    the game's icon, y x y (at most 128 x 128)
+ *                          premultiplied A8B8G8R8
+ *   RTL_MENU_LAYER_L2, _F2 screen rows y .. y + rows - 1 of layer L, then
+ *                          of F: ML_W premultiplied A8B8G8R8 each, from the
+ *                          top down, all ML_H
+ *   RTL_MENU_LAYER_SCENE   px: an MlScene, rows its size: the art is whole,
+ *                          use it
+ * 0, or < 0: -2 bad arguments, or out of order, -4 copy failed, -5 the menu
+ * is showing, -6 L and F too big to keep (they are kept packed: about 100
+ * KB in all).
  * Four arguments at most: a call from user space passes only r0-r3 (a
  * fifth came through as garbage in 1.6-dev1/dev2).
- * While the menu shows: up/down or a touch move the highlight, ✕ or a tap
- * picks the highlighted row (Resume game, Quit game, Go to LiveArea), ○
- * resumes, △ quits, PS goes to LiveArea. rtlMenuPoll() also reports how the
- * last background came out: (r >> 16) & 0xF is RTL_MENU_BG_*, and
- * (r >> 20) & 0xFF the game frame's pixel format's top byte. */
+ * 0 _L, 1 _F, 4 _SPAN and 5 _ITEMS were the same before 0x0110, in grey and
+ * with a fixed layout: refused now.
+ * While the menu shows: up/down, left/right or a touch move the highlight,
+ * ✕ or a tap picks the highlighted item (Resume game, Quit game, Go to
+ * LiveArea), ○ resumes, △ quits, PS goes to LiveArea. rtlMenuPoll() also
+ * reports how the last background came out: (r >> 16) & 0xF is
+ * RTL_MENU_BG_*, and (r >> 20) & 0xFF the game frame's pixel format's top
+ * byte. */
 int rtlMenuLayer(int which, int y, int rows, const void *px);
 #define RTL_MENU_LAYER_VER     0x0107
-#define RTL_MENU_LAYER_L       0
-#define RTL_MENU_LAYER_F       1
+#define RTL_MENU_THEME_VER     0x0110
 #define RTL_MENU_LAYER_ICON    2
 #define RTL_MENU_LAYER_BUILTIN 3
-#define RTL_MENU_LAYER_SPAN    4
-/* 0x010F (1.2.0): the minimal style. RTL_MENU_LAYER_ITEMS, y = 1: the
- * items side by side in one row (menu_layers.h, ml_style 1), px = int[3][2],
- * each item's box x0, x1. Sent after L and F, before SPAN (SPAN: the lines'
- * span). RTL_MENU_LAYER_BUILTIN goes back to style 0. Left/right move too. */
-#define RTL_MENU_STYLE_VER     0x010F
-#define RTL_MENU_LAYER_ITEMS   5
+#define RTL_MENU_LAYER_SCENE   6
+#define RTL_MENU_LAYER_L2      7
+#define RTL_MENU_LAYER_F2      8
 #define RTL_MENU_BG_NONE      0 /* not shown yet */
 #define RTL_MENU_BG_OK        1 /* the game's picture */
 #define RTL_MENU_BG_FORMAT    2 /* black: a pixel format it can't read */
@@ -128,7 +129,7 @@ int rtlMenuLayer(int which, int y, int rows, const void *px);
  * to read the game's picture, to draw the menu, to move the highlight; 9
  * the stick's up-down seen: lowest | highest << 8 | source << 16 (1
  * LiveArea's reads, 2 our own). 1.11: 10 PS presses left to LiveArea for
- * want of memory, 11 the art kept: L's bytes | F's << 16, 12 / 13 the
+ * want of memory, 11 the art kept, packed: its bytes, 12 / 13 the
  * last refusal for the working memory / a screen, 14 the screens' memory
  * at the last press (1 video, 2 main; + 4 half size, + 16 three-quarter size, + 64 working memory apart, + 8 no off-screen
  * area for highlight moves), 15 1 while the
