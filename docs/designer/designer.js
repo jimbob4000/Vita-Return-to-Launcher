@@ -285,7 +285,6 @@ const WHEN = id => { // is a setting of use now?
   if (s === "buttons") {
     if (["text_size", "bold", "text_offset_x", "text_offset_y", "label_position"].includes(k)) return !is("buttons|label", "none");
     if (k === "label_gap") return is("buttons|label_position", "below") && !is("buttons|label", "none");
-    if (k === "width") return !is("buttons|width_mode", "fit");
   }
   if (s.startsWith("button.") && ["x", "y", "width", "height"].includes(k)) return ["x", "y", "width", "height"].some(q => num(`${s}|${q}`) >= 0);
   if (s.startsWith("button") && k === "icon") return num("icons|show") && is("icons|tint", "color");
@@ -307,6 +306,25 @@ function row(name, ctl, when, tip) {
 const box = (...kids) => el("div", { className: "ctl" }, ...kids);
 function change() { notice = ""; refresh(); redraw(); remember(); }
 
+// A change to the buttons: a panel ("anywhere") that held them keeps holding
+// them, with its gaps to them kept; the heading and the rest on it come along.
+function withPanel(fn) {
+  const row = () => { const b = [0, 1, 2].filter(k => moves(PARTS[3 + k]) === "buttons").map(rect).filter(q => q[2] > q[0]); return b.length ? [Math.min(...b.map(q => q[0])), Math.min(...b.map(q => q[1])), Math.max(...b.map(q => q[2])), Math.max(...b.map(q => q[3]))] : null; };
+  if (!follow || !usable || !num("panel|show") || !is("panel|around", "none")) return fn();
+  const P = rect(6), B = row();
+  if (!B || B[0] < P[0] - 2 || B[1] < P[1] - 2 || B[2] > P[2] + 2 || B[3] > P[3] + 2) return fn();
+  const pl = panelPlan();
+  pl.ops = pl.ops.filter(o => o.sec !== "buttons");
+  fn();
+  if (layout(writeIni(), lang) < 0) return;
+  const B2 = row();
+  if (!B2 || B2.every((v, i) => v === B[i])) return;
+  pl.base = { ...state.set };
+  const N = [B2[0] - (B[0] - P[0]), B2[1] - (B[1] - P[1]), B2[2] + (P[2] - B[2]), B2[3] + (P[3] - B[3])];
+  N[0] = Math.max(0, N[0]); N[1] = Math.max(0, N[1]); N[2] = Math.min(W, N[2]); N[3] = Math.min(H, N[3]);
+  applyPlan(pl, N);
+}
+
 function control(k) {
   const id = k.id, name = LABEL[id] || LABEL[k.key] || k.key[0].toUpperCase() + k.key.slice(1).replace(/_/g, " ");
   const when = () => WHEN(id), tip = k.sec ? `[${k.sec}] ${k.key}` : k.key;
@@ -323,8 +341,10 @@ function control(k) {
           set("panel|radius", 12);
         }
       }
-      set(id, c.checked ? 1 : 0);
-      if (id === "icons|show" && c.checked) standardIcons(false);
+      (["buttons", "icons"].includes(k.sec) ? withPanel : f => f())(() => {
+        set(id, c.checked ? 1 : 0);
+        if (id === "icons|show" && c.checked) standardIcons(false);
+      });
       change();
     };
     refreshers.push(() => { c.checked = get(id) === "1"; });
@@ -332,16 +352,16 @@ function control(k) {
   } else if (k.type === ENUM) {
     const c = el("select");
     for (const n of k.names.split("|")) if (n) c.append(new Option((CHOICE[id] || {})[n] || n[0].toUpperCase() + n.slice(1), n));
-    c.onchange = () => {
+    c.onchange = () => (["buttons", "icons"].includes(k.sec) ? withPanel : f => f())(() => {
       if (id === "buttons|direction") { // widths that suit the new direction
         const across = c.value === "horizontal", w = num("buttons|width"), gap = num("buttons|gap");
         if (across && w > 280) set("buttons|width", is("buttons|width_mode", "fixed") ? Math.floor((800 - 2 * gap) / 3) : 0);
         if (across && num("buttons|padding") > 24) set("buttons|padding", 24);
         if (!across && w < 200) set("buttons|width", 440);
       }
+      if (id === "buttons|width_mode" && c.value === "fit") set("buttons|width", 0); // else the width stays as the least
       set(id, c.value);
-      change();
-    };
+    }) || change();
     refreshers.push(() => { c.value = get(id); });
     ctl = box(c);
   } else if (k.type === COLOR) {
@@ -392,7 +412,8 @@ function control(k) {
   } else {
     const own = k.def === "-1"; // -1: not given (or off)
     const d = k.type === DEC ? 10 : 1, n = el("input", { type: "number", min: k.lo / d, max: k.hi / d, step: k.type === DEC ? 0.5 : 1 });
-    const put = ["panel|x", "panel|y", "panel|width", "panel|height"].includes(id) ? setPanel : set;
+    const put = ["panel|x", "panel|y", "panel|width", "panel|height"].includes(id) ? setPanel
+      : ["buttons", "icons"].includes(k.sec) && !["buttons|x", "buttons|y"].includes(id) ? (i, v) => withPanel(() => set(i, v)) : set;
     const limit = v => Math.max(k.lo / d, Math.min(k.hi / d, d === 1 ? Math.round(v) : Math.round(v * 10) / 10));
     n.onchange = () => { n.value === "" ? own && delete state.set[id] : put(id, limit(Number(n.value))); change(); };
     const kids = [n];
@@ -407,7 +428,12 @@ function control(k) {
     refreshers.push(() => { if (document.activeElement !== n) n.value = own && get(id) === "-1" ? "" : get(id); });
     ctl = box(...kids);
   }
-  return row(name, ctl, when, tip);
+  const rw = row(name, ctl, when, tip);
+  if (id === "buttons|width") refreshers.push(() => { // in the fitting modes it is the least
+    rw.firstChild.textContent = is("buttons|width_mode", "fixed") ? "Width" : "At least";
+    rw.title = is("buttons|width_mode", "fixed") ? tip : `${tip}: the least width; 0 lets the text decide`;
+  });
+  return rw;
 }
 
 // a text, and the same in other languages
