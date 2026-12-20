@@ -160,6 +160,10 @@ function draw() {
     screen.putImageData(new ImageData(new Uint8ClampedArray(mem.buffer.slice(E.e_screen(), E.e_screen() + W * H * 4)), W, H), 0, 0);
     st.textContent = long ? "The Vita reads only the first 8 KB of theme.ini: use fewer or shorter texts."
       : `This theme can be used. It takes ${E.e_used()}% of the room the Vita has for a menu.`;
+    if (!long && num("panel|show")) { // a button half on the panel is likely a slip
+      const P = rect(6), out = [0, 1, 2].map(rect).filter(b => b[2] > b[0]).filter(b => { const x = (b[0] + b[2]) / 2, y = (b[1] + b[3]) / 2, on = x >= P[0] && x <= P[2] && y >= P[1] && y <= P[3]; return on && (b[0] < P[0] || b[2] > P[2] || b[1] < P[1] || b[3] > P[3]); });
+      if (out.length) st.textContent += ` ${out.length === 1 ? "A button goes" : "Buttons go"} past the panel's edge.`;
+    }
   } else {
     st.textContent = `The Vita can't use this theme: ${str(E.e_why())}. It would show its built-in menu.` + (notice ? " " + notice : "");
   }
@@ -319,6 +323,9 @@ function withPanel(fn) {
   if (layout(writeIni(), lang) < 0) return;
   const B2 = row();
   if (!B2 || B2.every((v, i) => v === B[i])) return;
+  // a card that is bigger than its buttons stays as it is while they still fit; one centred on them follows them
+  const centred = Math.abs((B[0] + B[2]) - (P[0] + P[2])) < 8;
+  if (!centred && B2[0] >= P[0] + 4 && B2[2] <= P[2] - 4 && B2[1] >= P[1] + 4 && B2[3] <= P[3] - 4) return;
   pl.base = { ...state.set };
   const N = [B2[0] - (B[0] - P[0]), B2[1] - (B[1] - P[1]), B2[2] + (P[2] - B[2]), B2[3] + (P[3] - B[3])];
   N[0] = Math.max(0, N[0]); N[1] = Math.max(0, N[1]); N[2] = Math.min(W, N[2]); N[3] = Math.min(H, N[3]);
@@ -428,7 +435,7 @@ function control(k) {
     refreshers.push(() => { if (document.activeElement !== n) n.value = own && get(id) === "-1" ? "" : get(id); });
     ctl = box(...kids);
   }
-  const rw = row(name, ctl, when, tip);
+  const rw = row(name, ctl, when, id === "game_icon|x" ? `${tip}: where its left edge is; empty centres it` : tip);
   if (id === "buttons|width") refreshers.push(() => { // in the fitting modes it is the least
     rw.firstChild.textContent = is("buttons|width_mode", "fixed") ? "Width" : "At least";
     rw.title = is("buttons|width_mode", "fixed") ? tip : `${tip}: the least width; 0 lets the text decide`;
@@ -680,7 +687,10 @@ function panelPlan() {
     add("buttons", box, A[get("buttons|anchor")], fixed && "buttons|width", is("buttons|direction", "horizontal") ? row.length : 1);
   }
   for (let k = 0; k < 3; k++) if (moves(PARTS[3 + k]) !== "buttons" && on(rect(k))) add(PARTS[3 + k][0], rect(k), 0, num(`${PARTS[3 + k][0]}|width`) >= 0 && `${PARTS[3 + k][0]}|width`);
-  for (let n = 1; n <= 4; n++) if (on(rect(6 + n))) add(`line.${n}`, [num(`line.${n}|x`), 0, num(`line.${n}|x`) + num(`line.${n}|width`)], 0, `line.${n}|width`);
+  for (let n = 1; n <= 4; n++) if (on(rect(6 + n))) { // only lines across most of the panel stretch with it
+    const lw = num(`line.${n}|width`);
+    add(`line.${n}`, [num(`line.${n}|x`), 0, num(`line.${n}|x`) + lw], 0, lw > (P[2] - P[0]) * 0.6 && `line.${n}|width`);
+  }
   if (on(rect(4))) add("game_icon", rect(4), 0);
   if (on(rect(5))) add("hints", rect(5), A[get("hints|align")]);
   return { P, ops, base: { ...state.set }, made: null };
@@ -708,7 +718,8 @@ function applyPlan(pl, N) { // the panel to N (x0, y0, x1, y1): false if the Vit
 // a panel setting from the form: through the plan while it lasts
 function setPanel(id, v) {
   if (!follow || !num("panel|show") || !is("panel|around", "none") || !usable) return set(id, v);
-  if (!plan || plan.made !== JSON.stringify(state.set)) { plan = panelPlan(); plan.ok = true; }
+  // the same plan while one slider moves (so parts don't drift); a new one for another setting
+  if (!plan || plan.field !== id || plan.made !== JSON.stringify(state.set)) { plan = panelPlan(); plan.ok = true; plan.field = id; }
   const N = [...plan.P], k = id.split("|")[1];
   if (k === "x") { N[2] += v - N[0]; N[0] = v; }
   if (k === "y") { N[3] += v - N[1]; N[1] = v; }
