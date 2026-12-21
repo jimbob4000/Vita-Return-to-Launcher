@@ -150,24 +150,40 @@ function layout(ini, l) { // reads and places the theme for a language: 0, or < 
   ICONS.forEach((n, i) => feedIcon(i, state.icons[n]));
   return E.e_draw(l === 0 ? 1 : 0); // Japanese Vitas confirm with circle
 }
+// What the status box says: from the drawing (each frame) and from the 20
+// languages (a moment later). Each note is [text, "bad" | "warn"].
+const health = { draw: { usable: true, notes: [] }, langs: [] };
+const FORMAT = 1, FORMAT_NEEDS = { 1: "1.3.0" }; // the theme format this designer writes, and the plugin it needs
+function showHealth() {
+  const d = health.draw, notes = [...d.notes, ...health.langs], box = $("health");
+  const level = notes.some(n => n[1] === "bad") ? "bad" : notes.length ? "warn" : "ok";
+  box.className = level;
+  $("status").textContent = !d.usable ? "The Vita can't use this theme" : d.long ? "The Vita can't read all of this theme"
+    : level === "bad" ? "Not usable in every language" : level === "warn" ? "Works on the Vita, but check these" : "Ready for the Vita";
+  const ul = $("notes");
+  ul.replaceChildren(...(level === "ok"
+    ? [el("li", { className: "plain", textContent: `No problems found: theme.ini is valid${get("buttons|label") !== "none" ? " and the buttons' text fits in all 20 languages" : ""}.` })]
+    : notes.map(([t, l]) => el("li", { className: l, textContent: t }))));
+  $("save").classList.toggle("warn", level !== "ok");
+  $("save").title = level === "ok" ? "Download the theme as a .zip" : "Download the theme as a .zip (see the notes under the preview first)";
+}
 function draw() {
-  const ini = writeIni(), st = $("status");
+  const ini = writeIni(), notes = [];
   usable = layout(ini, lang) === 0;
   const long = enc.encode(ini).length > E.e_ini_max();
-  st.className = usable && !long ? "" : "bad";
   if (usable) {
     E.e_compose(focus);
     screen.putImageData(new ImageData(new Uint8ClampedArray(mem.buffer.slice(E.e_screen(), E.e_screen() + W * H * 4)), W, H), 0, 0);
-    st.textContent = long ? "The Vita reads only the first 8 KB of theme.ini: use fewer or shorter texts."
-      : "The Vita can use this theme." + (E.e_used() >= 85 ? ` It is near the most a menu can hold (${E.e_used()}%): fewer or smaller parts would leave room.` : "");
-    if (!long && num("panel|show")) { // a button half on the panel is likely a slip
+    if (long) notes.push(["It reads only the first 8 KB of theme.ini: use fewer or shorter texts.", "bad"]);
+    if (E.e_used() >= 85) notes.push([`It is near the most a menu can hold (${E.e_used()}%): fewer or smaller parts would leave room.`, "warn"]);
+    if (num("panel|show")) { // a button half on the panel is likely a slip
       const P = rect(6), out = [0, 1, 2].map(rect).filter(b => b[2] > b[0]).filter(b => { const x = (b[0] + b[2]) / 2, y = (b[1] + b[3]) / 2, on = x >= P[0] && x <= P[2] && y >= P[1] && y <= P[3]; return on && (b[0] < P[0] || b[2] > P[2] || b[1] < P[1] || b[3] > P[3]); });
-      if (out.length) st.textContent += ` ${out.length === 1 ? "A button goes" : "Buttons go"} past the panel's edge.`;
+      if (out.length) notes.push([`${out.length === 1 ? "A button goes" : "Buttons go"} past the panel's edge.`, "warn"]);
     }
-  } else {
-    st.textContent = `The Vita can't use this theme: ${str(E.e_why())}. It would show its built-in menu.` + (notice ? " " + notice : "");
-  }
-  if (notice && usable) say(notice, noticeOk);
+  } else notes.push([`${str(E.e_why())[0].toUpperCase()}${str(E.e_why()).slice(1)}. It would show its built-in menu instead.`, "bad"]);
+  health.draw = { usable, long, notes };
+  if (!usable) health.langs = health.langs.filter(n => n[0].startsWith("The Vita's font")); // those wait for a theme it can use
+  showHealth();
   screen.canvas.style.opacity = usable ? 1 : 0.35;
   if (document.activeElement !== $("ini")) $("ini").value = ini;
   mark();
@@ -182,7 +198,7 @@ function redraw() { // once a frame
   redraw.check = setTimeout(checkLanguages, 500);
 }
 function checkLanguages() {
-  const ini = writeIni(), p = $("languages"), want = num("buttons|text_size") * 10, small = [], bad = [];
+  const ini = writeIni(), want = num("buttons|text_size") * 10, small = [], bad = [];
   if (usable) {
     const labels = get("buttons|label") !== "none";
     for (let l = 0; l < 20; l++) {
@@ -193,11 +209,13 @@ function checkLanguages() {
   }
   const all = small.length === 20 && small.every(x => x.endsWith(small[0].slice(small[0].indexOf(" ("))));
   const emoji = [...new Set(Object.entries(state.set).filter(([k]) => /\|text/.test(k)).flatMap(([, v]) => v.match(/[\u{1F000}-\u{1FFFF}\u{2600}-\u{27BF}\u{FE0F}]/gu) || []))];
-  p.className = bad.length || small.length || emoji.length ? "warn" : "";
-  p.textContent = (emoji.length ? `The Vita's font has no ${emoji.join(" ")}: it would show a blank instead. ` : "") + (!usable ? "" : bad.length ? `Can't be used in ${bad.join(", ")}: ${bad.why}. Pick one of them as the language to see it.`
-    : all ? `The buttons' text is made smaller to fit, in every language (to ${small[0].slice(small[0].indexOf("(") + 1, -1)}). Make the buttons wider, their text smaller, or let them fit their text (Width is).`
-    : small.length ? `The buttons' text is made smaller to fit in: ${small.join(", ")}. Wider buttons would give it room.`
-    : "The buttons' text fits in all 20 languages.");
+  const n = [];
+  if (emoji.length) n.push([`The Vita's font has no ${emoji.join(" ")}: it would show a blank instead.`, "warn"]);
+  if (usable && bad.length) n.push([`Can't be used in ${bad.join(", ")}: ${bad.why}. Vitas in those languages would show the built-in menu. Pick one as the language to see it.`, "bad"]);
+  else if (usable && all) n.push([`The buttons' text is made smaller to fit, in every language (to ${small[0].slice(small[0].indexOf("(") + 1, -1)}). Make the buttons wider, their text smaller, or let them fit their text (Width is).`, "warn"]);
+  else if (usable && small.length) n.push([`The buttons' text is made smaller to fit in: ${small.join(", ")}. Wider buttons would give it room.`, "warn"]);
+  health.langs = n;
+  showHealth();
 }
 
 // made-up game pictures
@@ -308,7 +326,7 @@ function row(name, ctl, when, tip) {
   return r;
 }
 const box = (...kids) => el("div", { className: "ctl" }, ...kids);
-function change() { notice = ""; refresh(); redraw(); remember(); }
+function change() { say(""); refresh(); redraw(); remember(); }
 
 // A change to the buttons: a panel ("anywhere") that held them keeps holding
 // them, with its gaps to them kept; the heading and the rest on it come along.
@@ -536,7 +554,7 @@ function buildForm() {
     if (document.activeElement !== folder) folder.value = state.folder;
     const ok = folderOk(state.folder);
     fnote.className = ok ? "note" : "note bad";
-    fnote.textContent = ok ? "For a launcher's own theme, use its title ID, such as RETROFLOW. Raise the version each time you give out a change."
+    fnote.textContent = ok ? "For a launcher's own theme, use its title ID, such as RETROFLOW. Launchers replace an installed theme only with a higher version, so raise it each time you give out a change (Download offers to)."
       : "The folder's name can have letters A to Z, digits, spaces, - _ and ., at most 31, and isn't Full or Minimal.";
   });
   part("theme", "Theme", ...of(""), row("Folder", box(folder)), fnote);
@@ -605,7 +623,7 @@ const tidy = s => { // a folder name the Vita can use
 };
 const folderOk = s => /^[A-Za-z0-9 _-][A-Za-z0-9 ._-]{0,30}$/.test(s) && s === s.trim() && !/\.$/.test(s) && !/^(full|minimal)$/i.test(s);
 let notice = "", noticeOk = false; // shown until the next change
-function say(t, ok) { notice = t; noticeOk = !!ok; $("status").className = ok ? "" : "bad"; $("status").textContent = t; }
+function say(t, ok) { notice = t; noticeOk = !!ok; const p = $("notice"); p.hidden = !t; p.className = ok ? "" : "bad"; p.textContent = t; }
 
 // ---------------------------------------------------------------- undo, and the last theme kept in this browser
 const past = [], future = [];
@@ -983,7 +1001,22 @@ async function unzip(buf) { // [[path, bytes]]
   }
   return out;
 }
-function download() {
+const newer = t => { const m = /^\s*format\s*=\s*(\d+)/im.exec(t); return m && Number(m[1]) > FORMAT ? Number(m[1]) : 0; };
+const tooNew = n => `This theme is written for theme format ${n}, newer than this designer knows (${FORMAT}). It needs a newer Return to Launcher and a newer designer: opening it here would lose what it adds.`;
+let opened = null; // the theme as opened from a file: a changed one is offered a higher version
+async function download() {
+  if (opened && JSON.stringify(state.set) !== opened.set && num("|version") <= opened.v) {
+    const v = opened.v + 1, d = $("bump");
+    $("bump-text").textContent = `You changed this theme since you opened it. Raise its version from ${opened.v} to ${v}? Launchers replace an installed theme only with a higher version, so without it your change may not reach anyone.`;
+    $("bump-raise").textContent = `Raise to ${v} and download`;
+    $("bump-keep").textContent = `Keep ${num("|version")}`;
+    d.returnValue = "";
+    d.showModal();
+    await new Promise(r => d.addEventListener("close", r, { once: true }));
+    if (!d.returnValue) return;
+    if (d.returnValue === "raise") { set("|version", v); change(); }
+  }
+  if (opened) opened = { v: num("|version"), set: JSON.stringify(state.set) };
   if (!folderOk(state.folder)) { state.folder = tidy(state.folder); change(); }
   const f = [[`${state.folder}/theme.ini`, enc.encode(writeIni())]];
   if (num("icons|show")) for (const n of ICONS) if (state.icons[n]) f.push([`${state.folder}/icon_${n}.png`, state.icons[n].png]);
@@ -1008,9 +1041,11 @@ async function open(list) {
       throw new Error(files.some(([p]) => /\.png$/i.test(p)) ? "That's a picture, not a theme: to use it as a button's icon, choose it under Buttons' icons." : "There is no theme.ini in there. Open a theme's zip, or its theme.ini and icons together.");
     settle();
     state.icons = icons;
+    if (ini && newer(dec.decode(ini[1]))) throw new Error(tooNew(newer(dec.decode(ini[1]))));
     if (ini) {
       const r = readIni(dec.decode(ini[1]));
       state.set = r.set;
+      opened = { v: Number(r.set["|version"] ?? byId["|version"].def), set: JSON.stringify(r.set) };
       folder = dir.split("/").filter(Boolean).pop() || folder;
       if (folderOk(folder)) state.folder = folder;
       change();
@@ -1061,7 +1096,7 @@ async function start() {
 
   const pre = $("preset");
   pre.append(new Option("Choose…", ""), new Option("Full (built in)", "0"), new Option("Minimal (built in)", "1"), ...D.themes.map((t, i) => new Option(t.name, i + 2)));
-  pre.onchange = async () => { if (pre.value === "") return; settle(); await usePreset(Number(pre.value)); change(); };
+  pre.onchange = async () => { if (pre.value === "") return; settle(); await usePreset(Number(pre.value)); opened = null; change(); };
   LANG_NAMES.forEach((n, i) => $("lang").append(new Option(n, i)));
   $("lang").value = lang;
   $("lang").onchange = () => { lang = Number($("lang").value); redraw(); };
@@ -1076,6 +1111,7 @@ async function start() {
   $("open").onclick = () => $("file").click();
   $("file").onchange = () => { open([...$("file").files]); $("file").value = ""; };
   $("save").onclick = download;
+  $("needs").textContent = `Needs Return to Launcher ${FORMAT_NEEDS[FORMAT]} or newer (theme format ${FORMAT}). The preview is drawn by Return to Launcher ${D.version}'s own code.`;
   $("undo").onclick = () => step(past, future);
   $("redo").onclick = () => step(future, past);
   $("undo2").onclick = () => step(past, future); // the same, kept in sight with the preview on phones
@@ -1085,7 +1121,9 @@ async function start() {
     e.preventDefault();
     e.shiftKey ? step(future, past) : step(past, future);
   });
-  $("ini").oninput = () => { const r = readIni($("ini").value); state.set = r.set; change(); draw(); if (r.bad) say(`Line ${r.line} isn't understood.`); };
+  $("ini").oninput = () => {
+    if (newer($("ini").value)) return say(tooNew(newer($("ini").value)));
+    const r = readIni($("ini").value); state.set = r.set; change(); draw(); if (r.bad) say(`Line ${r.line} isn't understood.`); };
   $("ini").onblur = () => redraw();
   let inside = 0;
   addEventListener("dragenter", e => { if (e.dataTransfer.types.includes("Files")) { inside++; $("drop").hidden = false; } });

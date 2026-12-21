@@ -33,7 +33,12 @@
       <div id="band" hidden></div>
       <div id="stage-tools"><button id="undo2" type="button" disabled>Undo</button><button id="redo2" type="button" disabled>Redo</button></div>
     </div>
-    <p id="status" role="status"></p>
+    <div id="health" role="status" aria-live="polite">
+      <p id="status"></p>
+      <ul id="notes"></ul>
+      <p id="needs"></p>
+    </div>
+    <p id="notice" hidden></p>
     <div class="bar" id="view-bar">
       <label class="inline">Language <select id="lang"></select></label>
       <label class="inline">Highlight <select id="focus"><option value="0">Resume</option><option value="1">Quit</option><option value="2">LiveArea</option></select></label>
@@ -41,7 +46,6 @@
       <label class="inline">Game's name <input id="title" type="text" value="Game: The Adventure" maxlength="80"></label>
       <input id="picture" type="file" accept="image/*" hidden>
     </div>
-    <p id="languages"></p>
     <p class="note">Click a part to choose it, drag it to move it, and drag its handles to resize it (Alt: both sides alike). To move several parts together, drag a box around them from an empty place (or press Ctrl+A / ⌘A for all). Shapes and places are exactly the Vita's: this is its own drawing code. The font is your browser's, so text is a little different there. Nothing you open leaves your browser.</p>
     <details id="text-box">
       <summary>theme.ini</summary>
@@ -59,6 +63,12 @@
   </section>
   <form id="settings" aria-label="Settings" autocomplete="off"></form>
 </main>
+<dialog id="bump">
+  <form method="dialog">
+    <p id="bump-text"></p>
+    <div class="bar"><button class="main" value="raise" id="bump-raise"></button><button value="keep" id="bump-keep"></button><button value="">Cancel</button></div>
+  </form>
+</dialog>
 <div id="drop" hidden>Drop a theme here: a zip, or theme.ini and its icons</div>
 <noscript>The designer needs JavaScript.</noscript>
 <script src="data.js"></script>

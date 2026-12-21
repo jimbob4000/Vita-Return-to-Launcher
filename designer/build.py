@@ -60,7 +60,7 @@ def themes():
     return out
 
 
-data = {"codes": codes(), "texts": texts(), "themes": themes(), "engine": engine()}
+data = {"version": open(os.path.join(ROOT, "VERSION")).read().strip(), "codes": codes(), "texts": texts(), "themes": themes(), "engine": engine()}
 js = "// Made by designer/build.py: don't edit.\nwindow.DATA = " + json.dumps(data, ensure_ascii=False) + ";\n"
 out = os.path.join(ROOT, "docs", "designer", "data.js")
 if "--check" in sys.argv:  # for a release: is it up to date? (the engine's bytes depend on the compiler)
