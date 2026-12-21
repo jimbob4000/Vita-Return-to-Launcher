@@ -9,5 +9,6 @@ static const ThemeShipped themes_shipped[] = {
     {"Midnight Sidebar", 1, 0x0EA9D065u},
     {"Midnight Sidebar Right", 1, 0x15A4D5C6u},
     {"Plain Black", 1, 0xEA82BB56u},
+    {"Plain Black", 2, 0x86344AA4u},
     {"Slate List", 1, 0x89C5D5AAu},
 };
