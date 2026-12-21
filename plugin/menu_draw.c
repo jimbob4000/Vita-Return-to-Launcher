@@ -473,15 +473,120 @@ static MdColor md_at(int c, int c2, int y, int y0, int y1) {
   return a;
 }
 
+/* A colour, or a gradient of up to four at an angle. The rows are kept as
+ * runs of one colour, so at an angle it goes in steps (a smooth one across
+ * a button took 125 KB), as many as md_grad_steps finds room for; every
+ * row's steps are elsewhere, so they don't line up into bands. */
 typedef struct {
-  int radius, fill, fill2, opacity, border, border_color, border_opacity;
+  MdColor c[4];
+  int n, across; /* across: not simply up or down */
+  float ux, uy;  /* the direction */
+} MdGrad;
+
+/* sine of whole degrees (Bhaskara's formula: within 0.002, exact at 0, 90) */
+static float md_sin(int d) {
+  d %= 360;
+  int neg = d >= 180;
+  if (neg)
+    d -= 180;
+  float v = 4.0f * (d * (180 - d)) / (40500 - d * (180 - d));
+  return neg ? -v : v;
+}
+static MdGrad md_grad(int first, int a, int b, int last, int angle) {
+  const int c[4] = {first, a, b, last};
+  MdGrad g;
+  g.n = 0;
+  for (int i = 0; i < 4; i++)
+    if (c[i] != (int)TH_NONE)
+      g.c[g.n++] = md_color(c[i]);
+  g.ux = md_sin(angle + 90);
+  g.uy = md_sin(angle);
+  g.across = g.n > 1 && angle != 90 && angle != 270;
+  return g;
+}
+/* the colour at t, 0 to 1 */
+static MdColor md_grad_color(const MdGrad *g, float t) {
+  float u = md_clamp01(t) * (g->n - 1);
+  int i = (int)u;
+  if (i > g->n - 2)
+    i = g->n - 2;
+  if (i < 0)
+    return g->c[0];
+  MdColor o = g->c[i];
+  for (int k = 0; k < 3; k++)
+    o.v[k] += (g->c[i + 1].v[k] - o.v[k]) * (u - i);
+  return o;
+}
+/* row y of box b: straight up or down, or one colour */
+static MdColor md_grad_row(const MdGrad *g, const int *b, int y) {
+  float t = (y + 0.5f - b[1]) / (b[3] - b[1]);
+  return md_grad_color(g, g->uy < 0 ? 1 - t : t);
+}
+static float md_abs(float v) { return v < 0 ? -v : v; }
+/* at an angle: the step pixel x is in, 0 to steps */
+static int md_grad_step(const MdGrad *g, const int *b, int x, int y, int steps) {
+  static const float at[4] = {0.125f, 0.625f, 0.375f, 0.875f};
+  float w = (float)(b[2] - b[0]), h = (float)(b[3] - b[1]);
+  float t = ((x + 0.5f - b[0] - w / 2) * g->ux + (y + 0.5f - b[1] - h / 2) * g->uy) /
+                (w * md_abs(g->ux) + h * md_abs(g->uy)) + 0.5f;
+  return (int)(md_clamp01(t) * steps + at[y & 3]);
+}
+/* about how many bytes a box's gradient adds to the rows kept */
+static int md_grad_bytes(const MdGrad *g, const int *b, int steps, int rows) {
+  float w = (float)(b[2] - b[0]), h = (float)(b[3] - b[1]);
+  if (!g->across || w <= 0 || h <= 0)
+    return 0;
+  float n = steps * w * md_abs(g->ux) / (w * md_abs(g->ux) + h * md_abs(g->uy));
+  return (int)((n < w ? n : w) * 5) * rows;
+}
+
+typedef struct {
+  int radius, opacity, border, border_opacity;
+  MdGrad fill, edge;
 } MdShape;
+static MdShape md_button_shape(const Theme *t, int active) {
+  const ThState *s = &t->st[active];
+  MdShape o = {t->btn.radius, s->opacity, s->border, s->border_opacity,
+               md_grad(s->fill, s->fill_a, s->fill_b, s->fill2, s->fill_angle),
+               md_grad(s->border_color, s->border_a, s->border_b, s->border2, s->border_angle)};
+  return o;
+}
+static MdShape md_panel_shape(const Theme *t) {
+  MdShape o = {t->panel.radius, t->panel.opacity, t->panel.border, t->panel.border_opacity,
+               md_grad(t->panel.fill, (int)TH_NONE, (int)TH_NONE, t->panel.fill2, 90),
+               md_grad(t->panel.border_color, t->panel.border_a, t->panel.border_b, t->panel.border2,
+                       t->panel.border_angle)};
+  return o;
+}
+static int md_shape_bytes(const MdShape *s, const int *b, int steps) {
+  int n = 0, e = (s->border + 9) / 10;
+  if (s->opacity)
+    n += md_grad_bytes(&s->fill, b, steps, b[3] - b[1]);
+  if (s->border && s->border_opacity && s->edge.across && b[2] > b[0])
+    n += md_grad_bytes(&s->edge, b, steps, 2 * e) + (b[3] - b[1]) * 30;
+  return n;
+}
+/* The steps of the gradients at an angle: the most that take about 40 KB
+ * of the kernel plugin's 104 (the example themes' menus take 21 to 53). */
+#define MD_GRAD_BYTES (40 * 1024)
+static int md_grad_steps(const MdArt *a) {
+  static const unsigned char most[] = {128, 96, 64, 48, 32, 24, 16};
+  MdShape p = md_panel_shape(a->t), s[2] = {md_button_shape(a->t, 0), md_button_shape(a->t, 1)};
+  for (unsigned i = 0;; i++) {
+    int n = md_shape_bytes(&p, a->panel, most[i]);
+    for (int r = 0; r < ML_ROWS; r++)
+      n += md_shape_bytes(&s[0], a->bx[r], most[i]) + md_shape_bytes(&s[1], a->bx[r], most[i]);
+    if (n <= MD_GRAD_BYTES || i + 1 == sizeof(most))
+      return most[i];
+  }
+}
 
 /* row y of a filled, bordered, rounded rectangle, columns xa .. xb - 1 */
-static void md_shape(float *acc, int y, int xa, int xb, const int *b, const MdShape *s) {
+static void md_shape(float *acc, int y, int xa, int xb, const int *b, const MdShape *s, int steps) {
   if (y < b[1] || y >= b[3] || b[0] >= b[2] || (!s->opacity && (!s->border || !s->border_opacity)))
     return;
-  MdColor fill = md_at(s->fill, s->fill2, y, b[1], b[3]), edge = md_color(s->border_color);
+  MdColor fill = md_grad_row(&s->fill, b, y), edge = md_grad_row(&s->edge, b, y);
+  int fill_at = -1, edge_at = -1; /* the steps those are of */
   float R = (float)s->radius, B = s->border / 10.0f, op = s->opacity / 100.0f, bop = s->border_opacity / 100.0f;
   float half = md_min(b[2] - b[0], b[3] - b[1]) / 2.0f, py = y + 0.5f;
   if (R > half)
@@ -498,10 +603,22 @@ static void md_shape(float *acc, int y, int xa, int xb, const int *b, const MdSh
     }
     if (outer <= 0)
       continue;
-    if (op > 0)
+    if (op > 0) {
+      if (s->fill.across) {
+        int k = md_grad_step(&s->fill, b, x, y, steps);
+        if (k != fill_at)
+          fill = md_grad_color(&s->fill, (float)(fill_at = k) / steps);
+      }
       md_over(acc + x * 4, &fill, op * inner);
-    if (s->border && outer > inner)
+    }
+    if (s->border && outer > inner) {
+      if (s->edge.across) {
+        int k = md_grad_step(&s->edge, b, x, y, steps);
+        if (k != edge_at)
+          edge = md_grad_color(&s->edge, (float)(edge_at = k) / steps);
+      }
       md_over(acc + x * 4, &edge, bop * md_clamp01(outer - inner));
+    }
   }
 }
 
@@ -528,9 +645,9 @@ static void md_row(uint32_t *out, float *acc, int y, int xa, int xb, int active,
     for (int x = xa; x < xb; x++)
       md_over(acc + x * 4, &k, 1);
   }
-  MdShape ps = {t->panel.radius, t->panel.fill, t->panel.fill2, t->panel.opacity,
-                t->panel.border, t->panel.border_color, t->panel.border_opacity};
-  md_shape(acc, y, xa, xb, a->panel, &ps);
+  const MdShape ps = md_panel_shape(t), bs[2] = {md_button_shape(t, 0), md_button_shape(t, 1)};
+  const int steps = md_grad_steps(a);
+  md_shape(acc, y, xa, xb, a->panel, &ps, steps);
   for (int n = 0; n < TH_LINES; n++) {
     const int *l = a->line[n];
     if (y < l[1] || y >= l[3])
@@ -554,8 +671,7 @@ static void md_row(uint32_t *out, float *acc, int y, int xa, int xb, int active,
     if (y < a->sc.box[r][1] || y >= a->sc.box[r][3] || a->sc.box[r][0] >= xb || a->sc.box[r][2] <= xa)
       continue;
     const ThState *s = &t->st[r == active];
-    MdShape bs = {t->btn.radius, s->fill, s->fill2, s->opacity, s->border, s->border_color, s->border_opacity};
-    md_shape(acc, y, xa, xb, a->bx[r], &bs);
+    md_shape(acc, y, xa, xb, a->bx[r], &bs[r == active], steps);
     int S = t->icons.size, iy = y - a->iy[r];
     if (a->icon[r] && iy >= 0 && iy < S) {
       const uint32_t *ip = a->icon[r] + iy * S;

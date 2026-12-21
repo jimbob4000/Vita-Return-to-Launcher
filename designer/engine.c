@@ -124,7 +124,7 @@ int EXPORT(e_draw)(int circle) {
       md_band(band, y, n, k, &art, acc);
       for (int j = 0; j < n; j++)
         if (ml_store_row(&store, k * ML_H + y + j, band + j * ML_W) < 0) {
-          art.why = "too much detail for the Vita's memory: use smaller icons, or tint them";
+          art.why = "too much detail for the Vita's memory: use smaller icons, tint them, or use fewer or smaller gradients";
           return -6;
         }
     }

@@ -58,8 +58,9 @@ text=#FFFFFF
 | `show` | `1` or `0` |
 | `around` | `none`: at `x`, `y`, `width`, `height`. `buttons`: around the buttons, with `padding`, `padding_top`, `padding_bottom` |
 | `radius` | Rounded corners |
-| `color`, `color_bottom`, `opacity` | |
-| `border`, `border_color`, `border_opacity` | |
+| `color`, `color_bottom`, `opacity` | With `color_bottom`, a gradient from top to bottom |
+| `border`, `border_color`, `border_opacity` | The outline: its width, 0 to 20 |
+| `border_color_2`, `border_color_3`, `border_color_bottom`, `border_angle` | A [gradient](#gradients) in the outline |
 
 | `[heading]` | |
 |---|---|
@@ -85,9 +86,31 @@ text=#FFFFFF
 | `[button]` and `[button:active]` | Normal, and highlighted |
 |---|---|
 | `color`, `color_bottom`, `opacity` | `opacity=0`: no shape |
+| `color_2`, `color_3`, `color_angle` | More colours and an angle for the [gradient](#gradients) |
 | `text`, `text_opacity` | The text's colour |
 | `icon` | The icon's colour; without it, the text's |
-| `border`, `border_color`, `border_opacity` | |
+| `border`, `border_color`, `border_opacity` | The outline: its width, 0 to 20 |
+| `border_color_2`, `border_color_3`, `border_color_bottom`, `border_angle` | A [gradient](#gradients) in the outline |
+
+#### Gradients
+
+A button's colour, and the outline of a button or the panel, can be a gradient of two to four colours:
+
+```ini
+[button:active]
+color=#3A3A3A
+border=4
+border_color=#2F6FE0
+border_color_2=#E8C8E8
+border_color_3=#8FC4F0
+border_color_bottom=#2F6FE0
+border_angle=30
+```
+
+- The colours go in that order: `color`, `color_2`, `color_3`, `color_bottom`. Leave out the ones you don't need.
+- The angle is 0 to 359: `0` goes from left to right, `45` to the bottom right, `90` (used without one) from top to bottom, `180` from right to left.
+- The panel's own colour and the background only go from top to bottom.
+- At an angle, a gradient is drawn in small steps so the menu fits in the Vita's memory: large buttons get fewer steps. Outlines need the least.
 
 | `[icons]` | The buttons' icons |
 |---|---|

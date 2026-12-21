@@ -504,7 +504,7 @@ static int art_theme(const char *id, const char *name, const char *folder, unsig
     r = rtlMenuLayer(RTL_MENU_LAYER_SCENE, 0, sizeof(MlScene), &rest->art.sc);
   if (r < 0) {
     rtlMenuLayer(RTL_MENU_LAYER_BUILTIN, 0, 0, NULL); /* not half of one */
-    log_line(r == -6 ? "PS menu: theme %s can't be used: too much detail to keep (icons not tinted, many colours)"
+    log_line(r == -6 ? "PS menu: theme %s can't be used: too much detail to keep (icons not tinted, many colours, large gradients)"
                      : "PS menu: theme %s not taken (%d)",
              name, r);
     return r;

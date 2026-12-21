@@ -335,10 +335,12 @@ const png = bytes => new Blob([bytes], { type: "image/png" });
 
 // ---------------------------------------------------------------- the form
 const LABEL = { // what the settings are called here; the rest: their own name
+  "button|color_bottom": "End colour", "button:active|color_bottom": "End colour",
   "|version": "Version", "|name": "Name", "|author": "Author", "background|source": "Show", "background|color": "Colour",
   "overlay": "Tint", "overlay_opacity": "Tint opacity", "color": "Colour", "color_bottom": "Colour at bottom",
   "around": "Placed", "padding_top": "Extra at top", "padding_bottom": "Extra at bottom", "radius": "Round corners",
-  "border": "Outline", "border_color": "Outline colour", "border_opacity": "Outline opacity", "align": "Align",
+  "border": "Outline", "border_color": "Outline colour", "color_2": "Middle colour", "color_3": "2nd middle colour", "color_angle": "Angle",
+  "border_color_bottom": "Outline end", "border_color_2": "Outline middle", "border_color_3": "Outline 2nd middle", "border_angle": "Outline angle", "border_opacity": "Outline opacity", "align": "Align",
   "x": "Left to right", "y": "Top to bottom", "anchor": "Position from", "width_mode": "Width type", "text_size": "Text size",
   "label": "Show text", "label_position": "Text position", "label_gap": "Gap to text", "text_offset_x": "Move text across",
   "text_offset_y": "Move text down", "offset_x": "Move across", "offset_y": "Move down", "text": "Text colour", "icon": "Icon colour",
@@ -368,7 +370,12 @@ const WHEN = id => { // is a setting of use now?
   }
   if (s.startsWith("button.") && ["x", "y", "width", "height"].includes(k)) return ["x", "y", "width", "height"].some(q => num(`${s}|${q}`) >= 0);
   if (s.startsWith("button") && k === "icon") return num("icons|show") && is("icons|tint", "color");
-  if (k === "border_color" || k === "border_opacity") return bordered(s)();
+  const g = /^((?:border_)?)(?:color_2|color_3|color_angle|angle)$/.exec(k); // a gradient's other settings, once it has an end colour
+  if (g && (k !== "border_angle" && !k.startsWith("border_") || bordered(s)())) {
+    const c = q => get(`${s}|${g[1]}color_${q}`) !== "none";
+    return k.endsWith("_3") ? c("2") || c("3") : c("bottom") || c("2") || c("3");
+  }
+  if (k.startsWith("border_")) return bordered(s)();
   if (s.startsWith("line.")) return num(`${s}|width`) > 0 && num(`${s}|height`) > 0;
   return true;
 };
@@ -470,10 +477,12 @@ function control(k) {
         let v = "none";
         if (n.checked && k.key === "icon") v = get(`${k.sec}|text`);
         else if (n.checked) { // a shade of the colour above, so the change shows
-          const c = parseInt(get(`${k.sec}|color`).slice(1), 16), rgb = [c >> 16, (c >> 8) & 255, c & 255], light = rgb[0] * 0.3 + rgb[1] * 0.59 + rgb[2] * 0.11 > 128;
+          const c = parseInt(get(`${k.sec}|${k.key.startsWith("border_") ? "border_color" : "color"}`).slice(1), 16), rgb = [c >> 16, (c >> 8) & 255, c & 255], light = rgb[0] * 0.3 + rgb[1] * 0.59 + rgb[2] * 0.11 > 128;
           v = "#" + rgb.map(x => Math.round(light ? x * 0.45 : x + (255 - x) * 0.35).toString(16).padStart(2, "0")).join("").toUpperCase();
         }
         set(id, v);
+        const g = /^((?:border_)?)color_(bottom|2)$/.exec(k.key); // without its end colour a gradient is over; without the middle, no second one
+        if (g && !n.checked) for (const q of g[2] === "2" ? ["color_3"] : ["color_2", "color_3", g[1] ? "angle" : "color_angle"]) delete state.set[`${k.sec}|${g[1]}${q}`];
         change();
       };
       refreshers.push(() => { const on = get(id) !== "none"; n.checked = on; c.hidden = t.hidden = !on; });

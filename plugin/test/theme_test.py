@@ -137,6 +137,47 @@ bad, (r, w, _) = why("[buttons]\nwidth_mode=fixed\nwidth=60\n")
 ok("text too long for a fixed button: smaller, then cut", r == 0 and m.L.lib_label_size() == 126, (w, m.L.lib_label_size()))
 for s in ("[", "]", "[]", "=", "a=", "[button", "\xff\xfe", "[heading]\ntext=" + "ä" * 300, "x" * 9000):
     why(s)  # no crash
+
+# gradients
+B = "border=4\nborder_color=#2F6FE0\nborder_color_2=#E8C8E8\nborder_color_3=#8FC4F0\nborder_color_bottom=#2F6FE0\n"
+F = "color=#FF7A59\ncolor_2=#FFC36B\ncolor_3=#E85D9E\ncolor_bottom=#7A5CFF\n"
+def layer(k):
+    b = (T.C.c_uint32 * (960 * 544))()
+    m.L.lib_layer(b, k)
+    return b
+def pixel(k, x, y):
+    c = layer(k)[y * 960 + x]
+    return c & 255, c >> 8 & 255, c >> 16 & 255
+near = lambda a, b, d=14: all(abs(p - q) <= d for p, q in zip(a, b))
+def drawn(ini):
+    r = why(ini)
+    return r, m.scene().box[0]
+flat = "[buttons]\nradius=0\n[button:active]\ntext_opacity=0\n"
+for angle, a, z in ((0, "l", "r"), (180, "r", "l"), (90, "t", "b"), (270, "b", "t"), (45, "lt", "rb"), (225, "rb", "lt"), (315, "lb", "rt")):
+    (bad, (r, w, _)), b = drawn(flat + F + "color_angle=%d\n" % angle)
+    at = lambda s: (b[2] - 2 if "r" in s else b[0] + 1 if "l" in s else (b[0] + b[2]) // 2, b[3] - 2 if "b" in s else b[1] + 1 if "t" in s else (b[1] + b[3]) // 2)
+    p, q = pixel(1, *at(a)), pixel(1, *at(z))
+    ok("gradient at %d: from the first colour to the last" % angle, bad == (0, 0) and r == 0 and near(p, (0xFF, 0x7A, 0x59)) and near(q, (0x7A, 0x5C, 0xFF)), (bad, w, p, q))
+(_, _), b = drawn(flat + F + "color_angle=0\n")
+x = lambda t: int(b[0] + (b[2] - b[0]) * t)
+ok("  the middle ones a third and two thirds in", near(pixel(1, x(1 / 3), b[1] + 9), (0xFF, 0xC3, 0x6B)) and near(pixel(1, x(2 / 3), b[1] + 9), (0xE8, 0x5D, 0x9E)))
+drawn(flat + "color=#102030\ncolor_bottom=#C0D0E0\n")
+one = bytes(layer(1))
+drawn(flat + "color=#102030\ncolor_2=#C0D0E0\ncolor_angle=90\n")
+ok("color_2 alone is as color_bottom", bytes(layer(1)) == one)
+drawn(flat + "color=#102030\ncolor_angle=30\n")
+one = bytes(layer(1))
+drawn(flat + "color=#102030\n")
+ok("an angle without a gradient changes nothing", bytes(layer(1)) == one)
+bad, (r, w, _) = why("[button]\ncolor_angle=400\ncolor_2=none\nborder_color_3=none\n[panel]\nborder_angle=-5\ncolor_2=#fff\n")
+ok("angles are limited; the panel's own colour has no more colours", bad == (1, 7) and r == 0, bad)
+for name, ini in (("an outline", "[button:active]\nborder_angle=30\n" + B), ("a filled highlight", "[button:active]\ncolor_angle=30\n" + F),
+                  ("all buttons and the panel", "[panel]\nshow=1\nborder_angle=45\n" + B + "[button]\nopacity=100\nborder_angle=60\ncolor_angle=30\n" + B + F + "[button:active]\nborder_angle=200\ncolor_angle=120\n" + B + F)):
+    for lang in range(20):
+        m.theme(0, ini)
+        r, w, size = m.draw("A Game: The Longer Title 2", texts[lang], int(lang == 0))
+        ok("gradients, %s, language %d: fits the kernel plugin's memory" % (name, lang), r == 0 and sum(size) < 100000, (w, size))
+    moves("gradients, " + name)
 # version= and text_xx
 m.theme(0, "format=1\nversion=7\n")
 ok("version=7 read", m.L.lib_version() == 7)

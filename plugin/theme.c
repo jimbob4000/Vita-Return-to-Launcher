@@ -32,6 +32,10 @@ typedef struct {
   int text, text_opacity;
   int icon; /* TH_NONE: the text's colour */
   int border, border_color, border_opacity;
+  /* gradients: up to four colours, from the first by _a and _b (between, or
+   * TH_NONE) to the last (fill2, border2), at an angle: 0 to the right, 90
+   * down */
+  int fill_a, fill_b, fill_angle, border2, border_a, border_b, border_angle;
 } ThState;
 
 typedef struct {
@@ -44,7 +48,7 @@ typedef struct {
   int own[1 + TH_ITEMS]; /* the heading's and the buttons' text: how well text_xx matched */
   char name[48], author[48];
   struct { int source, color, color2, blur, overlay, overlay_opacity; } bg;
-  struct { int show, around, x, y, w, h, pad, pad_top, pad_bottom, radius, fill, fill2, opacity, border, border_color, border_opacity; } panel;
+  struct { int show, around, x, y, w, h, pad, pad_top, pad_bottom, radius, fill, fill2, opacity, border, border_color, border_opacity, border2, border_a, border_b, border_angle; } panel;
   struct { int mode, x, y, w, align, size, bold, color, opacity; char text[TH_TEXT]; } head;
   struct { int show, x, y, size, radius; } icon;
   struct {
@@ -70,13 +74,20 @@ typedef struct {
 #define TH_AT(f) ((unsigned short)offsetof(Theme, f))
 #define TH_STATE(s, k)                                                \
   {s, "color", TK_COLOR, TH_AT(st[k].fill), 0, 0, 0},                 \
+  {s, "color_2", TK_COLOR, TH_AT(st[k].fill_a), 0, 1, 0},             \
+  {s, "color_3", TK_COLOR, TH_AT(st[k].fill_b), 0, 1, 0},             \
   {s, "color_bottom", TK_COLOR, TH_AT(st[k].fill2), 0, 1, 0},         \
+  {s, "color_angle", TK_INT, TH_AT(st[k].fill_angle), 0, 359, 0},     \
   {s, "opacity", TK_INT, TH_AT(st[k].opacity), 0, 100, 0},            \
   {s, "text", TK_COLOR, TH_AT(st[k].text), 0, 0, 0},                  \
   {s, "icon", TK_COLOR, TH_AT(st[k].icon), 0, 1, 0},                  \
   {s, "text_opacity", TK_INT, TH_AT(st[k].text_opacity), 0, 100, 0},  \
   {s, "border", TK_DEC, TH_AT(st[k].border), 0, 200, 0},              \
   {s, "border_color", TK_COLOR, TH_AT(st[k].border_color), 0, 0, 0},  \
+  {s, "border_color_2", TK_COLOR, TH_AT(st[k].border_a), 0, 1, 0},    \
+  {s, "border_color_3", TK_COLOR, TH_AT(st[k].border_b), 0, 1, 0},    \
+  {s, "border_color_bottom", TK_COLOR, TH_AT(st[k].border2), 0, 1, 0},\
+  {s, "border_angle", TK_INT, TH_AT(st[k].border_angle), 0, 359, 0},  \
   {s, "border_opacity", TK_INT, TH_AT(st[k].border_opacity), 0, 100, 0}
 #define TH_LINE(s, k)                                           \
   {s, "x", TK_INT, TH_AT(line[k].x), 0, 960, 0},                \
@@ -118,6 +129,10 @@ static const ThKey th_keys[] = {
     {"panel", "opacity", TK_INT, TH_AT(panel.opacity), 0, 100, 0},
     {"panel", "border", TK_DEC, TH_AT(panel.border), 0, 200, 0},
     {"panel", "border_color", TK_COLOR, TH_AT(panel.border_color), 0, 0, 0},
+    {"panel", "border_color_2", TK_COLOR, TH_AT(panel.border_a), 0, 1, 0},
+    {"panel", "border_color_3", TK_COLOR, TH_AT(panel.border_b), 0, 1, 0},
+    {"panel", "border_color_bottom", TK_COLOR, TH_AT(panel.border2), 0, 1, 0},
+    {"panel", "border_angle", TK_INT, TH_AT(panel.border_angle), 0, 359, 0},
     {"panel", "border_opacity", TK_INT, TH_AT(panel.border_opacity), 0, 100, 0},
     {"heading", "x", TK_INT, TH_AT(head.x), 0, 960, 0},
     {"heading", "y", TK_INT, TH_AT(head.y), 0, 544, 0},
@@ -426,6 +441,13 @@ static void th_defaults(Theme *t) {
   t->lang = -1;
   t->bg.color2 = t->panel.fill2 = t->st[0].fill2 = t->st[1].fill2 = (int)TH_NONE;
   t->st[0].icon = t->st[1].icon = (int)TH_NONE;
+  for (int k = 0; k < 2; k++) {
+    ThState *s = &t->st[k];
+    s->fill_a = s->fill_b = s->border2 = s->border_a = s->border_b = (int)TH_NONE;
+    s->fill_angle = s->border_angle = 90;
+  }
+  t->panel.border2 = t->panel.border_a = t->panel.border_b = (int)TH_NONE;
+  t->panel.border_angle = 90;
   for (int k = 0; k < TH_ITEMS; k++)
     t->item[k].x = t->item[k].y = t->item[k].w = t->item[k].h = -1;
   for (int k = 0; k < TH_LINES; k++) {
