@@ -162,7 +162,7 @@ function showHealth() {
     : level === "bad" ? "Not usable in every language" : level === "warn" ? "Works on the Vita, but check these" : "Ready for the Vita";
   const ul = $("notes");
   ul.replaceChildren(...(level === "ok"
-    ? [el("li", { className: "plain", textContent: `No problems found: theme.ini is valid${get("buttons|label") !== "none" ? " and the buttons' text fits in all 20 languages" : ""}.` })]
+    ? [el("li", { className: "plain", textContent: get("buttons|label") !== "none" ? "Text fits in all 20 languages" : "No problems found" })]
     : notes.map(([t, l]) => el("li", { className: l, textContent: t }))));
   $("save").classList.toggle("warn", level !== "ok");
   $("save").title = level === "ok" ? "Download the theme as a .zip" : "Download the theme as a .zip (see the notes under the preview first)";
@@ -227,37 +227,62 @@ pic.width = W;
 pic.height = H;
 const px = pic.getContext("2d", { willReadFrequently: true });
 let ownPicture = null;
+// The made-up game, Sunset Ridge, in a paused game's colours: cold blues, a
+// near-black front and a few warm lights. Its icon has the same evening sky.
+const fade = (g, y0, y1, ...c) => { const f = g.createLinearGradient(0, y0, 0, y1); c.forEach(([a, v]) => f.addColorStop(a, v)); return f; };
+const glow = (g, x, y, r, c) => { const f = g.createRadialGradient(x, y, 0, x, y, r); f.addColorStop(0, c); f.addColorStop(1, c.slice(0, 7) + "00"); g.fillStyle = f; g.fillRect(x - r, y - r, 2 * r, 2 * r); };
+const shape = (g, c, p) => { g.fillStyle = c; g.fill(new Path2D(p)); };
+function street(g,c){ // the platform in front: roof, dark room, floor, lamps
+  g.fillStyle = c.room; g.fillRect(0, 316, 640, 150);
+  g.fillStyle = c.roof; g.fillRect(0, 300, 660, 18); g.fillStyle = c.edge; g.fillRect(0, 300, 660, 3);
+  g.fillStyle = c.roof; g.fillRect(622, 316, 20, 150);
+  g.fillStyle = c.floor; g.fillRect(0, 464, W, 80); g.fillStyle = c.edge; g.fillRect(0, 464, W, 3);
+  g.fillStyle = c.door; g.fillRect(150, 372, 84, 92);
+  g.strokeStyle = c.edge; g.lineWidth = 3; g.beginPath(); g.moveTo(560, 286); g.lineTo(560, 464); g.moveTo(590, 286); g.lineTo(590, 464); for(let y = 300; y<460; y+=18){g.moveTo(560, y); g.lineTo(590, y)}g.stroke();
+  for(const [x, y, b] of [[330, 346, 464], [760, 250, 464], [470, 214, 300]]){glow(g, x, y+8, 95, c.lamp); g.fillStyle = "#0b1118"; g.fillRect(x+16, y, 5, b-y); g.fillRect(x-16, y-6, 40, 7); g.fillStyle = "#ffe3a6"; g.fillRect(x-12, y+1, 24, 4)}
+  g.fillStyle = "#b23a2c"; g.fillRect(440, 418, 30, 46); g.fillStyle = "#e0a040"; g.fillRect(440, 434, 30, 8);
+}
+function pass(g, c) { // the mountain pass
+  g.fillStyle = fade(g, 0, 330, ...c.sky); g.fillRect(0, 0, W, H);
+  for (const [x, y, w, h, k] of [[120, 60, 260, 34, c.cloud], [420, 40, 300, 40, c.cloud], [760, 80, 260, 36, c.cloud], [250, 120, 240, 22, c.lit], [600, 130, 300, 20, c.lit], [60, 150, 220, 18, c.wisp], [860, 165, 240, 20, c.wisp]]){g.fillStyle = k; for(let i = -3; i<4; i++){g.beginPath(); g.ellipse(x+i*w/7, y+(i%2)*h/5, w/6, h*(1-Math.abs(i)/6), 0, 0, 7); g.fill()}}
+  shape(g, c.far, "M0 230 90 150 170 210 260 165 380 235 500 175 600 160 700 225 800 170 890 110 960 180V544H0Z");
+  shape(g, c.near, "M0 280 110 215 230 270 350 225 470 280 620 230 740 275 860 205 960 250V544H0Z");
+  g.strokeStyle = c.bridge; g.lineWidth = 4; g.beginPath(); g.moveTo(0, 252); g.lineTo(W, 262); g.moveTo(0, 284); g.lineTo(W, 294); for(let x = 0; x<W; x+=32){g.moveTo(x, 252+x/96); g.lineTo(x+32, 285+x/96); g.moveTo(x+32, 252+x/96); g.lineTo(x, 285+x/96)}g.stroke();
+  g.fillStyle = c.bridge; g.fillRect(836, 290, 44, 180);
+  street(g, c);
+}
+const EVENING = { sky: [[0, "#2c3a50"], [.45, "#5d6f8a"], [.8, "#c9a9a0"], [1, "#7f8da6"]], cloud: "#33425ab0", wisp: "#46587299", lit: "#d9b3a478",
+  far: "#5f7390", near: "#3f5270", bridge: "#22304a", room:"#0d141d", roof:"#24404a", edge:"#5d8288", floor:"#16252d", door:"#5e6f7c", lamp:"#ffc977aa"};
+const DAY = { sky: [[0, "#5aa9e6"], [.5, "#a8d8f5"], [1, "#eef8fc"]], cloud: "#ffffffd0", wisp: "#ffffffa0", lit: "#ffffffe0",
+  far: "#a9c4da", near: "#7fa3bd", bridge: "#5b7a92", room:"#54697a", roof:"#8fb0b8", edge:"#e4f1f2", floor:"#b9c7c4", door:"#dfe8ec", lamp:"#fff4d000"};
+function foundry(g){
+  g.fillStyle = fade(g, 0, H, [0, "#141d27"], [.5, "#2b3d4b"], [1, "#1a2028"]); g.fillRect(0, 0, W, H);
+  glow(g, 90, 190, 190, "#e8702fcc"); glow(g, 790, 390, 230, "#f08a35dd"); glow(g, 890, 230, 120, "#d8652aaa");
+  shape(g, "#3a4f5d", "M560 544V150Q560 70 680 70T800 150V544Z"); shape(g, "#2c3e4b", "M590 544V190Q590 120 680 120T770 190V544Z");
+  g.fillStyle = "#1c2833"; for(const [x, w, y] of [[30, 26, 40], [190, 34, 0], [300, 18, 60], [420, 40, 20], [840, 30, 60], [920, 40, 0]])g.fillRect(x, y, w, H);
+  g.fillRect(0, 96, W, 9); g.fillRect(380, 150, W, 7);
+  g.fillStyle = "#ffb25a"; for(const [x, y, w, h] of [[660, 360, 40, 60], [776, 250, 14, 20], [776, 300, 14, 20], [60, 170, 12, 26], [100, 186, 16, 16]])g.fillRect(x, y, w, h);
+  street(g, {room:"#0a0f15", roof:"#263b46", edge:"#58777f", floor:"#121c23", door:"#56646e", lamp:"#ffb35caa"});
+}
+function ridge(g) { // the icon, 128 x 128
+  g.fillStyle = fade(g, 0, 100, [0, "#33476b"], [0.45, "#7384a6"], [0.85, "#f2b79c"]);
+  g.fillRect(0, 0, 128, 128);
+  g.fillStyle = "#ffe9c4";
+  g.beginPath();
+  g.arc(64, 60, 19, 0, 7);
+  g.fill();
+  shape(g, fade(g, 60, 128, [0, "#5c7196"], [1, "#8d90ab"]), "M0 84Q18 60 34 72T62 76 96 62 128 80V128H0Z");
+  shape(g, fade(g, 86, 128, [0, "#2b3f5e"], [1, "#101a2b"]), "M0 100Q28 84 60 98T128 92V128H0Z");
+}
 function gamePicture(kind) {
-  const sky = { sunset: ["#3c46aa", "#fa9678"], bright: ["#58b7ff", "#e9f7ff"], dark: ["#05060c", "#1b1f38"] }[kind];
   if (kind === "own" && ownPicture) {
     const s = Math.max(W / ownPicture.width, H / ownPicture.height), w = ownPicture.width * s, h = ownPicture.height * s;
     px.fillStyle = "#000";
     px.fillRect(0, 0, W, H);
     px.drawImage(ownPicture, (W - w) / 2, (H - h) / 2, w, h);
-  } else if (sky) {
-    const c = { sunset: ["#ffe182", "#5f3c82", "#1e6e50", "#28508c"], bright: ["#fff6c8", "#7ec46a", "#3f9a4c", "#39a9d8"], dark: ["#cfd6ff", "#151a30", "#0d2420", "#0a1226"] }[kind];
-    const g = px.createLinearGradient(0, 0, 0, 400);
-    g.addColorStop(0, sky[0]);
-    g.addColorStop(1, sky[1]);
-    px.fillStyle = g;
-    px.fillRect(0, 0, W, H);
-    px.fillStyle = c[0];
-    px.beginPath();
-    px.arc(690, 170, 75, 0, 7);
-    px.fill();
-    const hills = (color, y, step, at) => {
-      px.fillStyle = color;
-      px.beginPath();
-      px.moveTo(-step, H);
-      for (let x = -step + at; x < W + 2 * step; x += step) { px.lineTo(x, y); px.lineTo(x + step / 2, y - step / 4); }
-      px.lineTo(W + step, H);
-      px.fill();
-    };
-    hills(c[1], 310, 520, 130);
-    hills(c[2], 355, 380, 60);
-    px.fillStyle = c[3];
-    px.fillRect(0, 400, W, 144);
-  }
+  } else if (kind === "evening") pass(px, EVENING);
+  else if (kind === "bright") pass(px, DAY);
+  else if (kind === "dark") foundry(px);
   new Uint8Array(mem.buffer).set(px.getImageData(0, 0, W, H).data, E.e_game());
 }
 
@@ -702,6 +727,7 @@ function step(from, to) {
   settle();
   if (!from.length) return;
   say("");
+  health.read = [];
   to.push(now);
   now = from.pop();
   state = { folder: now.folder, set: { ...now.set }, icons: now.icons, opened: now.opened, base: now.base };
@@ -1163,14 +1189,9 @@ async function start() {
   // a made-up game's icon
   const ic = document.createElement("canvas"), g = ic.getContext("2d");
   ic.width = ic.height = 128;
-  g.fillStyle = "#e2553d";
-  g.fillRect(0, 0, 128, 128);
-  g.fillStyle = "#ffd36b";
-  g.beginPath();
-  for (let i = 0; i < 10; i++) { const a = Math.PI * (i / 5 - 0.5), d = i % 2 ? 20 : 46; g.lineTo(64 + d * Math.cos(a), 66 + d * Math.sin(a)); }
-  g.fill();
+  ridge(g);
   gameIcon = { w: 128, h: 128, rgba: g.getImageData(0, 0, 128, 128).data };
-  gamePicture("sunset");
+  gamePicture("evening");
 
   const pre = $("preset");
   pre.append(new Option("Choose…", ""), new Option("Full (built in)", "0"), new Option("Minimal (built in)", "1"), ...D.themes.map((t, i) => new Option(t.name, i + 2)));
@@ -1190,7 +1211,8 @@ async function start() {
   $("open").onclick = () => $("file").click();
   $("file").onchange = () => { open([...$("file").files]); $("file").value = ""; };
   $("save").onclick = download;
-  $("needs").textContent = `Needs Return to Launcher ${FORMAT_NEEDS[FORMAT]} or newer (theme format ${FORMAT}). The preview is drawn by Return to Launcher ${D.version}'s own code.`;
+  $("needs").textContent = `Needs Return to Launcher ${FORMAT_NEEDS[FORMAT]} or newer on the Vita (theme format ${FORMAT}).`;
+  $("engine").textContent = `Return to Launcher ${D.version}'s own code`;
   $("undo").onclick = () => step(past, future);
   $("redo").onclick = () => step(future, past);
   $("reset").onclick = reset;

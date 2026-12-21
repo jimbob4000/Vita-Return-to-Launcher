@@ -33,24 +33,23 @@
     <div id="health" role="status" aria-live="polite">
       <p id="status"></p>
       <ul id="notes"></ul>
-      <p id="needs"></p>
     </div>
     <p id="notice" hidden></p>
-    <div class="bar" id="view-bar">
-      <span class="lead" title="These only change the preview. They aren't saved in the theme.">Preview with:</span>
-      <label class="inline">Language <select id="lang"></select></label>
-      <label class="inline">Highlighted <select id="focus"><option value="0">Resume</option><option value="1">Quit</option><option value="2">LiveArea</option></select></label>
-      <label class="inline">Game <select id="game"><option value="sunset">Sunset</option><option value="bright">Bright</option><option value="dark">Dark</option><option value="own">Your picture…</option></select></label>
-      <label class="inline">Game's name <input id="title" type="text" value="Game: The Adventure" maxlength="80"></label>
+    <fieldset id="view-bar" title="These only change the preview. They aren't saved in the theme.">
+      <legend>Preview with</legend>
+      <label>Language <select id="lang"></select></label>
+      <label>Highlighted <select id="focus"><option value="0">Resume</option><option value="1">Quit</option><option value="2">LiveArea</option></select></label>
+      <label>Game picture <select id="game"><option value="evening">Evening</option><option value="bright">Bright</option><option value="dark">Dark</option><option value="own">Your picture…</option></select></label>
+      <label>Game's name <input id="title" type="text" value="Sunset Ridge" maxlength="80"></label>
       <input id="picture" type="file" accept="image/*" hidden>
-    </div>
+    </fieldset>
     <ul class="note help">
       <li><b>What it is for:</b> designing the menu your PS Vita shows when you press PS in a game.</li>
       <li><b>Change a theme you have:</b> open its .zip (as Download makes it), or its theme.ini and icons together. Or drop them on the page.</li>
       <li><b>Move:</b> drag a part, or click it and use the arrow keys.</li>
       <li><b>Resize:</b> click a part, then drag its handles. Hold Alt to resize both sides alike.</li>
       <li><b>Move several together:</b> drag a box around them from an empty place, then drag one of them. Ctrl+A (⌘A) chooses all, Esc none.</li>
-      <li><b>On the Vita:</b> shapes and places are the same. Text looks a little different, as the preview uses your browser's font.</li>
+      <li><b>On the Vita:</b> <span id="engine"></span> draws the preview, so shapes and places are the same. Text looks a little different, as it uses your browser's font.</li>
       <li><b>Private:</b> nothing you open leaves your browser.</li>
     </ul>
     <details id="text-box">
@@ -59,6 +58,7 @@
     </details>
     <details>
       <summary>How to use it on the Vita</summary>
+      <p id="needs"></p>
       <ol>
         <li><b>Download</b> the theme and unzip it. It is one folder.</li>
         <li>Copy the folder to <code>ux0:data/ReturnToLauncher/themes/</code> on the Vita, with VitaShell for example.</li>
