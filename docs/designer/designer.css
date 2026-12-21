@@ -10,7 +10,8 @@ header { display: flex; flex-wrap: wrap; gap: 10px 24px; align-items: center; ju
   padding: 12px 20px; background: var(--panel); border-bottom: 1px solid var(--line); }
 h1 { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 header h1 img { height: 36px; width: 36px; border-radius: 8px; } /* as tall as the buttons beside it */
-header .opening { flex-basis: 100%; margin: 0; color: var(--soft); font-size: 13px; text-align: right; }
+header .intro { margin: 0; }
+header .opening { margin: 0; color: var(--soft); font-size: 13px; text-align: right; }
 h1 { font-size: 18px; margin: 0; font-weight: 650; }
 h1 span { font-weight: 400; color: var(--soft); font-size: 15px; }
 .bar { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; }
@@ -29,6 +30,8 @@ main { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1
 #stage { position: relative; max-width: 960px; margin: 0 auto; line-height: 0; }
 #screen { width: 100%; height: auto; border-radius: 6px; background: #000; touch-action: none; cursor: default; }
 #mark { position: absolute; border: 1.5px dashed var(--accent); pointer-events: none; border-radius: 2px; }
+.help { padding-left: 18px; } .help li { margin: 2px 0; }
+.lead { font-weight: 600; }
 #band { position: absolute; border: 1px solid var(--accent); background: rgba(90, 160, 255, .15); pointer-events: none; }
 #mark > i { position: absolute; width: 9px; height: 9px; margin: -5px 0 0 -5px; background: #fff; border: 1.5px solid var(--accent); border-radius: 2px; }
 #mark .h-n, #mark .h-s { left: 50%; } #mark .h-e, #mark .h-w { top: 50%; }
@@ -37,7 +40,7 @@ main { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1
 #guide-x, #guide-y { position: absolute; background: var(--accent); pointer-events: none; }
 #guide-x { left: 50%; top: 0; bottom: 0; width: 1px; }
 #guide-y { top: 50%; left: 0; right: 0; height: 1px; }
-#view > p, #view > details, #view-bar, #health { max-width: 960px; margin: 10px auto; }
+#view > p, #view > ul, #view > details, #view-bar, #health { max-width: 960px; margin: 10px auto; }
 #health { padding: 10px 12px; border: 1px solid var(--line); border-left-width: 4px; border-radius: 8px; background: var(--panel); }
 #health.bad { color: var(--text); }
 #health.ok { border-left-color: var(--ok); } #health.warn { border-left-color: var(--warn); } #health.bad { border-left-color: var(--bad); }
@@ -65,6 +68,7 @@ details > summary { cursor: pointer; }
 .row { display: grid; grid-template-columns: 124px minmax(0, 1fr); gap: 10px; align-items: center; padding: 5px 0; }
 .row > label, .row > .name { color: var(--soft); }
 .row .ctl { display: flex; gap: 8px; align-items: center; min-width: 0; }
+.row .ctl:has(> .note) { flex-wrap: wrap; }
 .row input[type=range] { flex: 1; min-width: 0; accent-color: var(--accent); }
 .row input[type=number] { width: 74px; padding: 4px 6px; }
 .row input[type=text] { flex: 1; min-width: 0; width: 100%; padding: 4px 8px; }
@@ -87,7 +91,8 @@ h3:first-child { margin-top: 4px; }
   #stage-tools { display: flex; gap: 8px; justify-content: flex-end; position: absolute; top: 100%; left: 0; right: 0; padding-top: 6px; line-height: normal; }
   #stage-tools button { padding: 6px 14px; }
   #undo, #redo { display: none; } /* the pair under the preview stands in for them */
-  #view > p, #view > details, #view-bar, #health { margin: 10px 12px; }
+  #view > p, #view > ul, #view > details, #view-bar, #health { margin: 10px 12px; }
+  header .intro, header .opening { flex-basis: 100%; }
   header .opening { text-align: left; }
   #mark > i { width: 13px; height: 13px; margin: -7px 0 0 -7px; }
   #settings { overflow: visible; border-left: 0; border-top: 1px solid var(--line); }

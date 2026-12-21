@@ -152,13 +152,13 @@ function layout(ini, l) { // reads and places the theme for a language: 0, or < 
 }
 // What the status box says: from the drawing (each frame) and from the 20
 // languages (a moment later). Each note is [text, "bad" | "warn"].
-const health = { draw: { usable: true, notes: [] }, langs: [] };
+const health = { draw: { usable: true, notes: [] }, langs: [], read: [] }; // read: from reading a theme.ini, until the next change
 const FORMAT = 1, FORMAT_NEEDS = { 1: "1.3.0" }; // the theme format this designer writes, and the plugin it needs
 function showHealth() {
-  const d = health.draw, notes = [...d.notes, ...health.langs], box = $("health");
+  const d = health.draw, notes = [...health.read, ...d.notes, ...health.langs], box = $("health");
   const level = notes.some(n => n[1] === "bad") ? "bad" : notes.length ? "warn" : "ok";
   box.className = level;
-  $("status").textContent = !d.usable ? "The Vita can't use this theme" : d.long ? "The Vita can't read all of this theme"
+  $("status").textContent = health.read.some(n => n[1] === "bad") ? "This theme needs a newer Return to Launcher" : !d.usable ? "The Vita can't use this theme" : d.long ? "The Vita can't read all of this theme"
     : level === "bad" ? "Not usable in every language" : level === "warn" ? "Works on the Vita, but check these" : "Ready for the Vita";
   const ul = $("notes");
   ul.replaceChildren(...(level === "ok"
@@ -180,7 +180,10 @@ function draw() {
       const P = rect(6), out = [0, 1, 2].map(rect).filter(b => b[2] > b[0]).filter(b => { const x = (b[0] + b[2]) / 2, y = (b[1] + b[3]) / 2, on = x >= P[0] && x <= P[2] && y >= P[1] && y <= P[3]; return on && (b[0] < P[0] || b[2] > P[2] || b[1] < P[1] || b[3] > P[3]); });
       if (out.length) notes.push([`${out.length === 1 ? "A button goes" : "Buttons go"} past the panel's edge.`, "warn"]);
     }
-  } else notes.push([`${str(E.e_why())[0].toUpperCase()}${str(E.e_why()).slice(1)}. It would show its built-in menu instead.`, "bad"]);
+  } else {
+    const why = str(E.e_why());
+    notes.push([`${why[0].toUpperCase()}${why.slice(1)}. ${/neither text nor icon/.test(why) ? "Turn on Buttons' icons, or set Show text to Always. Until then the Vita" : "The Vita"} would show its built-in menu instead.`, "bad"]);
+  }
   health.draw = { usable, long, notes };
   if (!usable) health.langs = health.langs.filter(n => n[0].startsWith("The Vita's font")); // those wait for a theme it can use
   showHealth();
@@ -212,7 +215,7 @@ function checkLanguages() {
   const n = [];
   if (emoji.length) n.push([`The Vita's font has no ${emoji.join(" ")}: it would show a blank instead.`, "warn"]);
   if (usable && bad.length) n.push([`Can't be used in ${bad.join(", ")}: ${bad.why}. Vitas in those languages would show the built-in menu. Pick one as the language to see it.`, "bad"]);
-  else if (usable && all) n.push([`The buttons' text is made smaller to fit, in every language (to ${small[0].slice(small[0].indexOf("(") + 1, -1)}). Make the buttons wider, their text smaller, or let them fit their text (Width is).`, "warn"]);
+  else if (usable && all) n.push([`The buttons' text is made smaller to fit, in every language (to ${small[0].slice(small[0].indexOf("(") + 1, -1)}). Make the buttons wider, their text smaller, or let them fit their text (Width type).`, "warn"]);
   else if (usable && small.length) n.push([`The buttons' text is made smaller to fit in: ${small.join(", ")}. Wider buttons would give it room.`, "warn"]);
   health.langs = n;
   showHealth();
@@ -259,17 +262,45 @@ function gamePicture(kind) {
 }
 
 // ---------------------------------------------------------------- pictures
+// createImageBitmap can't read an SVG: it is drawn with its longer side at
+// `side`, so a 24 x 24 one is as sharp as a large one.
+const isSvg = f => f.type === "image/svg+xml" || /\.svg$/i.test(f.name || "");
+async function decode(blob, side) {
+  if (!isSvg(blob)) return createImageBitmap(blob);
+  const v = new DOMParser().parseFromString(await blob.text(), "image/svg+xml").documentElement;
+  if (v.nodeName !== "svg") throw new Error("not an SVG");
+  const len = a => { const t = v.getAttribute(a) || ""; return /%/.test(t) ? 0 : parseFloat(t) || 0; };
+  const vb = (v.getAttribute("viewBox") || "").trim().split(/[\s,]+/).map(Number), boxed = vb.length === 4 && vb[2] > 0 && vb[3] > 0;
+  const w = len("width") || (boxed ? vb[2] : 100), h = len("height") || (boxed ? vb[3] : 100), k = side / Math.max(w, h);
+  if (!boxed) v.setAttribute("viewBox", `0 0 ${w} ${h}`);
+  v.setAttribute("width", Math.max(1, Math.round(w * k)));
+  v.setAttribute("height", Math.max(1, Math.round(h * k)));
+  const i = new Image();
+  i.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(new XMLSerializer().serializeToString(v));
+  await i.decode();
+  return i;
+}
+// Whether the plugin's own decoder (png.c) reads this PNG as the browser
+// does: 8 bits, see-through only from a palette or an alpha channel, and a
+// file its buffer holds (menu_art.c ART_FILE). Others are saved anew.
+function vitaReads(u) {
+  if (u.length < 45 || u.length >= 0x18000 || u[0] !== 0x89 || u[1] !== 0x50 || u[24] !== 8) return false;
+  const v = new DataView(u.buffer, u.byteOffset, u.length), type = u[25];
+  if (type === 3 || type === 4 || type === 6) return true;
+  for (let p = 8; p + 8 <= u.length; p += 12 + v.getUint32(p)) if (v.getUint32(p + 4) === 0x74524E53) return false; // tRNS
+  return true;
+}
 async function pictureOf(blob, most) { // {png, w, h, rgba}, at most `most` a side
-  const bm = await createImageBitmap(blob), s = Math.min(1, most / Math.max(bm.width, bm.height));
+  const bm = await decode(blob, most), s = Math.min(1, most / Math.max(bm.width, bm.height));
   const c = document.createElement("canvas");
   c.width = Math.max(1, Math.round(bm.width * s));
   c.height = Math.max(1, Math.round(bm.height * s));
   const g = c.getContext("2d", { willReadFrequently: true });
   g.imageSmoothingQuality = "high";
   g.drawImage(bm, 0, 0, c.width, c.height);
-  const keep = s === 1 && blob.type === "image/png";
-  const out = keep ? blob : await new Promise(r => c.toBlob(r, "image/png"));
-  return { png: new Uint8Array(await out.arrayBuffer()), w: c.width, h: c.height, rgba: g.getImageData(0, 0, c.width, c.height).data,
+  const own = s === 1 && !isSvg(blob) ? new Uint8Array(await blob.arrayBuffer()) : null;
+  const out = own && vitaReads(own) ? own : new Uint8Array(await (await new Promise(r => c.toBlob(r, "image/png"))).arrayBuffer());
+  return { png: out, w: c.width, h: c.height, rgba: g.getImageData(0, 0, c.width, c.height).data,
     url: c.toDataURL() };
 }
 const fromBase64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
@@ -281,8 +312,8 @@ const LABEL = { // what the settings are called here; the rest: their own name
   "overlay": "Tint", "overlay_opacity": "Tint opacity", "color": "Colour", "color_bottom": "Colour at bottom",
   "around": "Placed", "padding_top": "Extra at top", "padding_bottom": "Extra at bottom", "radius": "Round corners",
   "border": "Outline", "border_color": "Outline colour", "border_opacity": "Outline opacity", "align": "Align",
-  "x": "Left to right", "y": "Top to bottom", "anchor": "Grows from", "width_mode": "Width is", "text_size": "Text size",
-  "label": "Show text", "label_position": "Text is", "label_gap": "Gap to text", "text_offset_x": "Move text across",
+  "x": "Left to right", "y": "Top to bottom", "anchor": "Position from", "width_mode": "Width type", "text_size": "Text size",
+  "label": "Show text", "label_position": "Text position", "label_gap": "Gap to text", "text_offset_x": "Move text across",
   "text_offset_y": "Move text down", "offset_x": "Move across", "offset_y": "Move down", "text": "Text colour", "icon": "Icon colour",
   "text_opacity": "Text opacity", "position": "Placed", "tint": "Colours", "fade": "Fade the ends", "reach": "Reach past buttons",
   "gap": "Gap", "buttons|padding": "Side padding", "show": "Show",
@@ -326,7 +357,7 @@ function row(name, ctl, when, tip) {
   return r;
 }
 const box = (...kids) => el("div", { className: "ctl" }, ...kids);
-function change() { say(""); refresh(); redraw(); remember(); }
+function change() { say(""); health.read = []; refresh(); redraw(); remember(); }
 
 // A change to the buttons: a panel ("anywhere") that held them keeps holding
 // them, with its gaps to them kept; the heading and the rest on it come along.
@@ -376,7 +407,7 @@ function control(k) {
     ctl = box(c);
   } else if (k.type === ENUM) {
     const c = el("select");
-    for (const n of k.names.split("|")) if (n) c.append(new Option((CHOICE[id] || {})[n] || n[0].toUpperCase() + n.slice(1), n));
+    for (const n of k.names.split("|")) if (n) c.append(new Option((CHOICE[id] || {})[n] || (n === "center" && "Centre") || n[0].toUpperCase() + n.slice(1), n));
     c.onchange = () => (["buttons", "icons"].includes(k.sec) ? withPanel : f => f())(() => {
       if (id === "buttons|direction") { // widths that suit the new direction
         const across = c.value === "horizontal", w = num("buttons|width"), gap = num("buttons|gap");
@@ -453,9 +484,9 @@ function control(k) {
     refreshers.push(() => { if (document.activeElement !== n) n.value = own && get(id) === "-1" ? "" : get(id); });
     ctl = box(...kids);
   }
-  const rw = row(name, ctl, when, id === "game_icon|x" ? `${tip}: where its left edge is; empty centres it` : tip);
+  const rw = row(name, ctl, when, id === "game_icon|x" ? `${tip}: where its left edge is. Dragged in the preview, it snaps to the middle of the screen.` : tip);
   if (id === "buttons|width") refreshers.push(() => { // in the fitting modes it is the least
-    rw.firstChild.textContent = is("buttons|width_mode", "fixed") ? "Width" : "At least";
+    rw.firstChild.textContent = is("buttons|width_mode", "fixed") ? "Width" : "Minimum width";
     rw.title = is("buttons|width_mode", "fixed") ? tip : `${tip}: the least width; 0 lets the text decide`;
   });
   return rw;
@@ -510,24 +541,28 @@ function texts(sec, name, what) {
 function iconRow(n, name) {
   const i = el("img", { className: "pic", alt: "" }), f = el("input", { type: "file", accept: "image/png,image/jpeg,image/webp,image/gif,image/svg+xml", hidden: true });
   const b = el("button", { type: "button", className: "small", textContent: "Choose…", title: "A square PNG with a see-through background works best" }), x = el("button", { type: "button", className: "small", textContent: "Remove" });
+  const er = el("p", { className: "note bad", hidden: true, textContent: "That file isn't a picture this browser can open. Try a PNG." }); // where you are looking
+  er.setAttribute("role", "alert");
+  er.style.cssText = "flex-basis: 100%; margin: 4px 0 0";
   b.setAttribute("aria-label", `Choose the ${name} icon`);
   x.setAttribute("aria-label", `Remove the ${name} icon`);
-  b.onclick = () => f.click();
+  b.onclick = () => { er.hidden = true; f.click(); };
   f.onchange = async () => {
     try {
       if (f.files[0]) {
-        const ic = await pictureOf(f.files[0], 128), big = await createImageBitmap(f.files[0]);
+        const ic = await pictureOf(f.files[0], 128), big = isSvg(f.files[0]) ? ic : await createImageBitmap(f.files[0]);
         state.icons = { ...state.icons, [n]: ic };
         change();
+        er.hidden = true;
         if (big.width > 128 || big.height > 128) say(`${name}'s icon was ${big.width} × ${big.height}: it is kept at ${ic.w} × ${ic.h}.`, true);
       }
     }
-    catch { say("That file isn't a picture this browser can open."); }
+    catch { er.hidden = false; }
     f.value = "";
   };
   x.onclick = () => { const o = { ...state.icons }; delete o[n]; state.icons = o; change(); };
   refreshers.push(() => { const c = state.icons[n]; i.hidden = x.hidden = !c; if (c) i.src = c.url; });
-  const r = el("div", { className: "row" }, el("span", { className: "name", textContent: name }), box(i, b, x, f));
+  const r = el("div", { className: "row" }, el("span", { className: "name", textContent: name }), box(i, b, x, f, er));
   refreshers.push(() => { r.hidden = !num("icons|show"); });
   return r;
 }
@@ -554,10 +589,12 @@ function buildForm() {
     if (document.activeElement !== folder) folder.value = state.folder;
     const ok = folderOk(state.folder);
     fnote.className = ok ? "note" : "note bad";
-    fnote.textContent = ok ? "For a launcher's own theme, use its title ID, such as RETROFLOW. Launchers replace an installed theme only with a higher version, so raise it each time you give out a change (Download offers to)."
+    fnote.textContent = ok ? "The theme's folder on the Vita. It follows the name until you change it. For a launcher's own theme, use the launcher's title ID, such as RETROFLOW."
       : "The folder's name can have letters A to Z, digits, spaces, - _ and ., at most 31, and isn't Full or Minimal.";
   });
-  part("theme", "Theme", ...of(""), row("Folder", box(folder)), fnote);
+  const [version, ...named] = of("");
+  part("theme", "Theme", ...named, row("Folder", box(folder)), fnote, version,
+    note("Your theme's own version. Raise it each time you give out a change, as launchers replace an installed theme only with a higher one. Download offers to do it."));
   part("background", "Background", ...of("background"));
   const fo = el("input", { type: "checkbox", checked: true });
   fo.onchange = () => { follow = fo.checked; };
@@ -565,15 +602,21 @@ function buildForm() {
     note("Drag the panel's edges in the preview to resize it; what's on it comes along.", () => num("panel|show") && is("panel|around", "none")));
   part("heading", "Heading", ...texts("heading"), ...of("heading"));
   part("game_icon", "Game's icon", ...of("game_icon"));
-  part("buttons", "Buttons", ...of("buttons"));
+  const first = (rows, id, before) => { // how the width works, before the width itself
+    const at = q => rows.findIndex(x => x.title.startsWith(`[buttons] ${q}`) && !/\w/.test(x.title[10 + q.length] || ""));
+    const [m] = rows.splice(at(id), 1);
+    rows.splice(at(before), 0, m);
+    return rows;
+  };
+  part("buttons", "Buttons", ...first(of("buttons"), "width_mode", "width"));
   part("look", "Buttons' colours", h3("Highlighted"), ...of("button:active"), h3("Others"), ...of("button"));
   const again = el("button", { type: "button", className: "small", textContent: "Use the standard icons" });
   again.onclick = () => { standardIcons(true); change(); };
   const ar = el("div", { className: "row" }, el("span"), box(again));
   refreshers.push(() => { ar.hidden = !num("icons|show"); });
   part("icons", "Buttons' icons", ...of("icons"), iconRow("resume", "Resume"), iconRow("quit", "Quit"), iconRow("livearea", "LiveArea"), ar,
-    note("Use square pictures with a see-through background. PNG is best; JPG, WebP, GIF and SVG open too, and are saved as PNG. A picture larger than 128 × 128 is made smaller, and is drawn at Size. A picture that isn't square keeps its shape.", () => num("icons|show")),
-    note("With Colours set to the theme's, only the shape counts: white on see-through is ideal, and it takes the button's icon colour (under Buttons' colours). With the icon's own, its colours show as they are; big, many-coloured icons take more of the Vita's room, shown under the preview.", () => num("icons|show")));
+    note("Use square pictures with a see-through background. PNG is best; JPG, WebP, GIF and SVG open too, and are saved as PNG. A picture larger than 128 × 128 is made smaller, and is drawn at Size. SVG stays sharp whatever its size. A picture that isn't square keeps its shape.", () => num("icons|show")),
+    note("With Colours set to the theme's, only the shape counts: white on see-through is ideal, and it takes the button's icon colour (under Buttons' colours). With the icon's own, its colours show as they are; big, many-coloured icons take more of the Vita's room: the box under the preview says so when it is nearly full.", () => num("icons|show")));
   const lines = [];
   for (let n = 1; n <= 4; n++) {
     const s = `line.${n}`, c = el("input", { type: "checkbox" }), on = () => num(`${s}|width`) > 0 && num(`${s}|height`) > 0;
@@ -615,7 +658,7 @@ function buildForm() {
   sections.theme.open = sections.buttons.open = true;
   form.onsubmit = e => e.preventDefault();
 }
-function note(text, when) { const n = el("p", { className: "note", textContent: text }); refreshers.push(() => { n.hidden = !when(); }); return n; }
+function note(text, when) { const n = el("p", { className: "note", textContent: text }); if (when) refreshers.push(() => { n.hidden = !when(); }); return n; }
 const refresh = () => refreshers.forEach(f => f());
 const tidy = s => { // a folder name the Vita can use
   s = s.normalize("NFKD").replace(/[^A-Za-z0-9 ._-]/g, "").replace(/\s+/g, " ").trim().slice(0, 31).replace(/[. ]+$/, "").replace(/^\./, "");
@@ -628,7 +671,7 @@ function say(t, ok) { notice = t; noticeOk = !!ok; const p = $("notice"); p.hidd
 // ---------------------------------------------------------------- undo, and the last theme kept in this browser
 const past = [], future = [];
 let now;
-const copy = () => ({ folder: state.folder, set: { ...state.set }, icons: state.icons });
+const copy = () => ({ folder: state.folder, set: { ...state.set }, icons: state.icons, opened: state.opened });
 const same = (a, b) => a.folder === b.folder && a.icons === b.icons && JSON.stringify(a.set) === JSON.stringify(b.set);
 function settle() { // one step for a whole drag of a slider
   clearTimeout(remember.timer);
@@ -637,7 +680,7 @@ function settle() { // one step for a whole drag of a slider
     if (past.length > 200) past.shift();
     future.length = 0;
     now = copy();
-  }
+  } else if (now) now.opened = state.opened;
   $("undo").disabled = $("undo2").disabled = !past.length;
   $("redo").disabled = $("redo2").disabled = !future.length;
   try {
@@ -656,7 +699,7 @@ function step(from, to) {
   if (!from.length) return;
   to.push(now);
   now = from.pop();
-  state = { folder: now.folder, set: { ...now.set }, icons: now.icons };
+  state = { folder: now.folder, set: { ...now.set }, icons: now.icons, opened: now.opened };
   refresh();
   redraw();
   $("undo").disabled = $("undo2").disabled = !past.length;
@@ -1003,11 +1046,16 @@ async function unzip(buf) { // [[path, bytes]]
 }
 const newer = t => { const m = /^\s*format\s*=\s*(\d+)/im.exec(t); return m && Number(m[1]) > FORMAT ? Number(m[1]) : 0; };
 const tooNew = n => `This theme is written for theme format ${n}, newer than this designer knows (${FORMAT}). It needs a newer Return to Launcher and a newer designer: opening it here would lose what it adds.`;
-let opened = null; // the theme as opened from a file: a changed one is offered a higher version
+const leftOut = r => { if (r.bad) health.read = [[r.bad === 1 ? `Line ${r.line} of theme.ini isn't understood, so it is left out.` : `${r.bad} lines of theme.ini aren't understood, so they are left out: the first is line ${r.line}.`, "warn"]]; };
+// state.opened: the theme as opened from a file (or last downloaded). A
+// changed one is offered a higher version. Undo and redo keep it with its theme.
+const asOpened = () => ({ v: num("|version"), set: JSON.stringify(state.set), icons: state.icons });
+const changed = o => JSON.stringify(state.set) !== o.set || ICONS.some(n => state.icons[n] !== o.icons[n]);
 async function download() {
-  if (opened && JSON.stringify(state.set) !== opened.set && num("|version") <= opened.v) {
-    const v = opened.v + 1, d = $("bump");
-    $("bump-text").textContent = `You changed this theme since you opened it. Raise its version from ${opened.v} to ${v}? Launchers replace an installed theme only with a higher version, so without it your change may not reach anyone.`;
+  const o = state.opened;
+  if (o && changed(o) && num("|version") <= o.v) {
+    const v = o.v + 1, d = $("bump");
+    $("bump-text").textContent = `You changed this theme since you opened it. Raise its version from ${o.v} to ${v}? Launchers replace an installed theme only with a higher version, so without it your change may not reach anyone.`;
     $("bump-raise").textContent = `Raise to ${v} and download`;
     $("bump-keep").textContent = `Keep ${num("|version")}`;
     d.returnValue = "";
@@ -1016,7 +1064,7 @@ async function download() {
     if (!d.returnValue) return;
     if (d.returnValue === "raise") { set("|version", v); change(); }
   }
-  if (opened) opened = { v: num("|version"), set: JSON.stringify(state.set) };
+  if (o) state.opened = asOpened();
   if (!folderOk(state.folder)) { state.folder = tidy(state.folder); change(); }
   const f = [[`${state.folder}/theme.ini`, enc.encode(writeIni())]];
   if (num("icons|show")) for (const n of ICONS) if (state.icons[n]) f.push([`${state.folder}/icon_${n}.png`, state.icons[n].png]);
@@ -1038,19 +1086,19 @@ async function open(list) {
       if (i) icons[n] = await pictureOf(png(i[1]), 128);
     }
     if (!ini && !files.some(([p]) => /icon_(resume|quit|livearea)/i.test(p)))
-      throw new Error(files.some(([p]) => /\.png$/i.test(p)) ? "That's a picture, not a theme: to use it as a button's icon, choose it under Buttons' icons." : "There is no theme.ini in there. Open a theme's zip, or its theme.ini and icons together.");
+      throw new Error([...list].some(f => /^image\//.test(f.type) || /\.(png|svg)$/i.test(f.name)) ? "That's a picture, not a theme: to use it as a button's icon, choose it under Buttons' icons." : "There is no theme.ini in there. Open a theme's zip, or its theme.ini and icons together.");
+    if (ini && newer(dec.decode(ini[1]))) throw new Error(tooNew(newer(dec.decode(ini[1]))));
     settle();
     state.icons = icons;
-    if (ini && newer(dec.decode(ini[1]))) throw new Error(tooNew(newer(dec.decode(ini[1]))));
     if (ini) {
       const r = readIni(dec.decode(ini[1]));
       state.set = r.set;
-      opened = { v: Number(r.set["|version"] ?? byId["|version"].def), set: JSON.stringify(r.set) };
+      state.opened = asOpened();
       folder = dir.split("/").filter(Boolean).pop() || folder;
       if (folderOk(folder)) state.folder = folder;
       change();
+      leftOut(r);
       draw();
-      if (r.bad) say(`${r.bad} setting(s) weren't understood and are left out, the first in line ${r.line}.`);
     } else change();
     $("preset").value = "";
   } catch (e) { say(e.message || "That file can't be opened."); }
@@ -1096,7 +1144,7 @@ async function start() {
 
   const pre = $("preset");
   pre.append(new Option("Choose…", ""), new Option("Full (built in)", "0"), new Option("Minimal (built in)", "1"), ...D.themes.map((t, i) => new Option(t.name, i + 2)));
-  pre.onchange = async () => { if (pre.value === "") return; settle(); await usePreset(Number(pre.value)); opened = null; change(); };
+  pre.onchange = async () => { if (pre.value === "") return; settle(); await usePreset(Number(pre.value)); change(); };
   LANG_NAMES.forEach((n, i) => $("lang").append(new Option(n, i)));
   $("lang").value = lang;
   $("lang").onchange = () => { lang = Number($("lang").value); redraw(); };
@@ -1104,7 +1152,7 @@ async function start() {
   $("title").oninput = redraw;
   $("game").onchange = () => { if ($("game").value === "own") $("picture").click(); gamePicture($("game").value); redraw(); };
   $("picture").onchange = async () => {
-    try { if ($("picture").files[0]) ownPicture = await createImageBitmap($("picture").files[0]); } catch { return say("That file isn't a picture this browser can open."); }
+    try { if ($("picture").files[0]) ownPicture = await decode($("picture").files[0], W); } catch { return say("That file isn't a picture this browser can open."); }
     gamePicture("own");
     redraw();
   };
@@ -1122,8 +1170,8 @@ async function start() {
     e.shiftKey ? step(future, past) : step(past, future);
   });
   $("ini").oninput = () => {
-    if (newer($("ini").value)) return say(tooNew(newer($("ini").value)));
-    const r = readIni($("ini").value); state.set = r.set; change(); draw(); if (r.bad) say(`Line ${r.line} isn't understood.`); };
+    if (newer($("ini").value)) { health.read = [[tooNew(newer($("ini").value)), "bad"]]; return showHealth(); }
+    const r = readIni($("ini").value); state.set = r.set; change(); leftOut(r); draw(); };
   $("ini").onblur = () => redraw();
   let inside = 0;
   addEventListener("dragenter", e => { if (e.dataTransfer.types.includes("Files")) { inside++; $("drop").hidden = false; } });

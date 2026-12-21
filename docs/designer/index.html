@@ -21,6 +21,7 @@
     <button id="redo" type="button" disabled>Redo</button>
     <button id="save" type="button" class="main">Download</button>
   </div>
+  <p class="intro">Design the menu your PS Vita shows when you press PS in a game.</p>
   <p class="opening">To change a theme you have, open its <b>.zip</b> (as Download makes it), or its <b>theme.ini</b> and icons together. Or drop them on the page.</p>
 </header>
 <main>
@@ -40,13 +41,20 @@
     </div>
     <p id="notice" hidden></p>
     <div class="bar" id="view-bar">
+      <span class="lead" title="These only change the preview. They aren't saved in the theme.">Preview with:</span>
       <label class="inline">Language <select id="lang"></select></label>
-      <label class="inline">Highlight <select id="focus"><option value="0">Resume</option><option value="1">Quit</option><option value="2">LiveArea</option></select></label>
+      <label class="inline">Highlighted <select id="focus"><option value="0">Resume</option><option value="1">Quit</option><option value="2">LiveArea</option></select></label>
       <label class="inline">Game <select id="game"><option value="sunset">Sunset</option><option value="bright">Bright</option><option value="dark">Dark</option><option value="own">Your picture…</option></select></label>
       <label class="inline">Game's name <input id="title" type="text" value="Game: The Adventure" maxlength="80"></label>
       <input id="picture" type="file" accept="image/*" hidden>
     </div>
-    <p class="note">Click a part to choose it, drag it to move it, and drag its handles to resize it (Alt: both sides alike). To move several parts together, drag a box around them from an empty place (or press Ctrl+A / ⌘A for all). Shapes and places are exactly the Vita's: this is its own drawing code. The font is your browser's, so text is a little different there. Nothing you open leaves your browser.</p>
+    <ul class="note help">
+      <li><b>Move:</b> drag a part, or click it and use the arrow keys.</li>
+      <li><b>Resize:</b> click a part, then drag its handles. Hold Alt to resize both sides alike.</li>
+      <li><b>Move several together:</b> drag a box around them from an empty place, then drag one of them. Ctrl+A (⌘A) chooses all, Esc none.</li>
+      <li><b>On the Vita:</b> shapes and places are the same. Text looks a little different, as the preview uses your browser's font.</li>
+      <li><b>Private:</b> nothing you open leaves your browser.</li>
+    </ul>
     <details id="text-box">
       <summary>theme.ini</summary>
       <textarea id="ini" spellcheck="false" aria-label="theme.ini"></textarea>
