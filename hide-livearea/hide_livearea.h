@@ -140,7 +140,11 @@ int rtlMenuLayer(int which, int y, int rows, const void *px);
  * microseconds to draw it, 22 of them from the first
  * copy onto the screen to the last, 23 reading the frame, 24 pieces of
  * memory for it, of 17 (& 0xFF in the off-screen area, >> 8 in blocks of
- * their own). */
+ * their own), 25 the sticks' mode found when a menu opened (0 off, 1, 2 on,
+ * -1 no menu yet, -2 not to be had, or the error), 26
+ * menus closed because the Vita was going to sleep, 27 sleeps the game
+ * called off and we asked for (& 0xFFFF; >> 16: that still didn't come),
+ * 28 the calls for it found (3: both). */
 int rtlMenuInfo(int k);
 #define RTL_MENU_INFO_VER 0x0108
 

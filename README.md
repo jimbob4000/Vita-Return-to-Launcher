@@ -28,7 +28,7 @@ Requires HENkaku/taiHEN. Tested on firmware 3.65.
 
 ### PS menu in games
 
-Press PS in a game your launcher started: the game pauses and the menu opens on its picture. PS again resumes, holding PS still opens the quick menu, and after 30 s without input the game carries on. Turn it off with **PS menu in games**, or `ps_menu=0`. **Minimal** (`ps_menu=2`) shows the three choices in one row, with no game icon or name.
+Press PS in a game your launcher started: the game pauses and the menu opens on its picture. The game stays paused until you choose, or until the Vita goes to sleep: then you wake up in the game. PS again resumes, and holding PS still opens the quick menu. Turn it off with **PS menu in games**, or `ps_menu=0`. **Minimal** (`ps_menu=2`) shows the three choices in one row, with no game icon or name.
 
 Its look can be changed with themes: eight come with the app, and you can make your own with the [theme designer](https://jimbob4000.github.io/Vita-Return-to-Launcher/designer/) in your browser, or by hand ([guide](docs/themes.md)).
 

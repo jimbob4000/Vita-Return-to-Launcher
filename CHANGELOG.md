@@ -11,6 +11,9 @@ One version covers the plugin and the app; it is set in `VERSION`.
 - Eight example themes come with the app: Blackout Row, Blue Tiles, Classic Blue, Glass Card, Midnight Sidebar, Midnight Sidebar Right, Plain Black and Slate List. Update plugin copies them, and updates them later unless you changed them. The guide is `docs/themes.md`.
 - **Theme designer** ([in your browser](https://jimbob4000.github.io/Vita-Return-to-Launcher/designer/)): every setting, with the menu drawn by the plugin's own code as you change it, in all 20 languages; drag parts to move them; download and open themes as zips. Its source is `docs/designer` and `designer/`.
 - `blur=0` in a theme shows the game's picture sharp, not blurred. If a game can't spare the memory for it, the blurred one shows.
+- The game stays paused for as long as the PS menu is open; it no longer carries on by itself after 30 seconds.
+- **Fixed:** the power button with the PS menu open left the Vita awake with a black screen. The menu now closes and the Vita sleeps; after waking you are back in the game.
+- **Fixed:** the left stick moves the highlight in the PS menu over a game; only the D-pad and touch did.
 - The app lists themes by the name they show.
 - Both plugins must be updated: with an older kernel plugin the PS menu shows in plain English.
 

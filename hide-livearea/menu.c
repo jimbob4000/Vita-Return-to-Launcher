@@ -11,7 +11,8 @@
  * the icon, name and rows (rtlMenuLayer); until it has, a built-in English
  * screen shows. While it shows:
  *   up / down or a touch: move the highlight; ✕ or a tap: the highlighted
- *   row; ○: resume; △: quit; PS (on release) or 30 s: LiveArea.
+ *   row; ○: resume; △: quit; PS (on release) or 30 s: LiveArea
+ *   (on the paused game's own frame: PS resumes, and no time limit).
  * SceShell's button and touch reads are blanked meanwhile (and until every
  * button is released after a choice), so LiveArea underneath acts on none of
  * them. Games' reads are never touched. The plugin collects the choice with
@@ -79,7 +80,7 @@ enum { MENU_SIZE_FULL, MENU_SIZE_HALF, MENU_SIZE_MID };
 #define MENU_GAME_FRONT_US (400 * 1000)  /* the game drew this recently */
 #define MENU_SHELL_IDLE_US (400 * 1000)  /* LiveArea hasn't drawn for this long */
 #define MENU_IGNORE_US (300 * 1000)      /* input this soon after it shows */
-#define MENU_TIMEOUT_US (30 * 1000 * 1000)
+#define MENU_TIMEOUT_US (30 * 1000 * 1000) /* only the menu over LiveArea: then LiveArea */
 #define MENU_HOLD_MAX_US (2 * 1000 * 1000) /* blanking until release, at most */
 #define MENU_RESUME_COVER_MS 3000
 #define MENU_STICK_ON 64          /* of 128 from the centre: a move */
@@ -906,6 +907,8 @@ static int (*ig_emul)(unsigned int, unsigned char, unsigned int, unsigned int, u
 static int (*ig_suspend)(SceUID, int);
 static int (*ig_resume)(SceUID);
 static int (*ig_copy_to)(SceUID, void *, const void *, SceSize); /* ksceKernelCopyToUserProc */
+static int (*ig_rtc)(SceUInt64 *);         /* ksceRtcGetCurrentTick */
+static int (*ig_ask_sleep)(void);          /* kscePowerRequestSuspend */
 static SceUID ig_pid; /* the paused game */
 static void ig_lookup(void) {
   uintptr_t f = 0;
@@ -928,6 +931,12 @@ static void ig_lookup(void) {
   f = 0;
   if (!tp_cb_set && module_get_export_func(KERNEL_PID, "SceTouch", 0xA4A7DAFC, 0x628D9324, &f) >= 0 && f)
     tp_cb_set = (int (*)(void *))f;
+  f = 0;
+  if (!ig_rtc && module_get_export_func(KERNEL_PID, "SceRtc", 0x0351D827, 0xDEC408D4, &f) >= 0 && f)
+    ig_rtc = (int (*)(SceUInt64 *))f;
+  f = 0;
+  if (!ig_ask_sleep && module_get_export_func(KERNEL_PID, "ScePower", 0x1590166F, 0xAC32C9CC, &f) >= 0 && f)
+    ig_ask_sleep = (int (*)(void))f;
   f = 0;
   if (!ig_emul && module_get_export_func(KERNEL_PID, "SceCtrl", 0x7823A5D1, 0x1E750326, &f) >= 0)
     ig_emul = (int (*)(unsigned int, unsigned char, unsigned int, unsigned int, unsigned int))f;
@@ -1351,8 +1360,24 @@ static SceUInt64 ig_t, ig_t1, ig_treq;
  * PS press opens the menu straight on the game's frame (ig_direct), with
  * no cover and no LiveArea */
 static volatile int ig_pslock;
+#define IG_SLEEP_MUTE_US (3 * 1000 * 1000)
+static SceUInt64 ig_sleep_t;    /* the menu closed because the Vita goes to sleep: muted since */
+static volatile int mi_sleeps;  /* so many times */
+/* Left alone, the Vita starts to sleep, but a game that keeps it awake calls
+ * that off as soon as it runs again (FAKE-08: back in front 0.2 s later, 1.3.0
+ * dev15). Then we ask for the sleep: a game can't call that off. */
+#define IG_IDLE_US (45 * 1000 * 1000)      /* no input this long: not the power button (1 minute is the Vita's shortest) */
+#define IG_CALLED_OFF_US (1200 * 1000)     /* back in front within this, by the clock that runs on in sleep: it never slept */
+static SceUInt64 ig_sleep_rtc;             /* 0: the power button, or not to be had */
+static int ig_sleep_asked;
+static volatile int mi_sleep_asked, mi_sleep_failed;
+static SceUInt64 ig_rtc_now(void) {
+  SceUInt64 r = 0;
+  return ig_rtc && ig_rtc(&r) >= 0 ? r : 0;
+}
 static SceUInt64 ig_unlock_t;
 static SceUInt64 ig_la_t; /* when LiveArea first drew after Go to LiveArea */
+static void ig_direct_start(void);
 static SceUInt64 ig_psl_down; /* PS went down, locked: the menu at a short release */
 /* Adrenaline (PSP and PS1 games) holds a PS lock of its own and, at a short
  * press, asks for its LiveArea itself (_sceAppMgrLaunchAppByName2 on its own
@@ -1569,10 +1594,34 @@ static int ig_step(int b, int rise, const SceCtrlData *pad) {
       ig_end();
       return 1;
     }
+    /* The plugin let go of the PS lock: the game is no longer in front, the
+     * Vita is going to sleep (power button). It waits for the game, which
+     * can't answer while we pause it: the screen went black and nothing but
+     * our Resume (PS) brought it back. So the game carries on, still without
+     * sound until it is in front again. */
+    if (ig_direct && !ig_pslock) {
+      SceUID pid = ig_pid;
+      gf_free();
+      if (ig_resume)
+        ig_resume(pid);
+      ig_end();
+      ig_mute_pid = pid;
+      ig_sleep_t = t;
+      ig_sleep_rtc = t > menu_active_t && t - menu_active_t >= IG_IDLE_US ? ig_rtc_now() : 0;
+      ig_sleep_asked = 0;
+      mi_sleeps++;
+      return 1;
+    }
     if (t - ig_t1 >= MENU_IGNORE_US) {
       static int stick_dir;
       static SceUInt64 stick_next;
-      int ly = (pad->lx || pad->ly || pad->rx || pad->ry) ? menu_axis(pad->lx, pad->ly) : 128;
+      int own_ok = pad->lx || pad->ly || pad->rx || pad->ry;
+      int ly = own_ok ? menu_axis(pad->lx, pad->ly) : 128;
+      mi_ly_src = own_ok ? 2 : 0;
+      if (ly < mi_ly_min)
+        mi_ly_min = ly;
+      if (ly > mi_ly_max)
+        mi_ly_max = ly;
       int sd = ly < 128 - MENU_STICK_ON ? -1 : ly > 128 + MENU_STICK_ON ? 1 : 0, mv = 0;
       if (sd && sd != stick_dir) {
         stick_dir = sd;
@@ -1584,7 +1633,7 @@ static int ig_step(int b, int rise, const SceCtrlData *pad) {
       } else if (ly > 128 - MENU_STICK_OFF && ly < 128 + MENU_STICK_OFF) {
         stick_dir = 0;
       }
-      if ((rise & 0x0001FFFF) || mv)
+      if ((b & (0x0001FFFF | SCE_CTRL_POWER)) || mv)
         menu_active_t = t;
       if ((rise & (SCE_CTRL_UP | SCE_CTRL_LEFT)) || mv < 0)
         menu_set_focus(menu_focus - 1);
@@ -1601,10 +1650,7 @@ static int ig_step(int b, int rise, const SceCtrlData *pad) {
       if (!gf_choice)
         menu_touch(1);
     }
-    /* a touch sets menu_active_t after t was read: t - menu_active_t would wrap */
-    if (!gf_choice && t > menu_active_t && t - menu_active_t >= MENU_TIMEOUT_US)
-      gf_choice = RTL_MENU_RESUME;
-    if (!gf_choice)
+    if (!gf_choice) /* no time limit: people leave the game paused here (to 1.2.1 it carried on after 30 s) */
       return 1;
     int c = gf_choice;
     gf_free();
@@ -1690,8 +1736,86 @@ static int ig_step(int b, int rise, const SceCtrlData *pad) {
   return 0;
 }
 
+/* The sticks are only in our own read with an analog mode set; without, the
+ * menu on the game's frame never saw the left one (1.1.0 to 1.2.1: only
+ * LiveArea's read had it). Only while a menu is open, then as it was. */
+static volatile int mi_stick_mode = -1; /* the mode found, or the error */
+static void menu_stick_mode(int want) {
+  /* looked up, not linked: a missing one must not stop the plugin loading */
+  static int (*get)(int *), (*mode_set)(int); /* ksceCtrlGetSamplingMode, ksceCtrlSetSamplingMode */
+  static int set;
+  uintptr_t f = 0;
+  if (want == set)
+    return;
+  set = want;
+  if (!want) {
+    if (mi_stick_mode == SCE_CTRL_MODE_DIGITAL)
+      mode_set(SCE_CTRL_MODE_DIGITAL);
+    return;
+  }
+  if (!get && module_get_export_func(KERNEL_PID, "SceCtrl", 0x7823A5D1, 0x145B13BC, &f) >= 0)
+    get = (int (*)(int *))f;
+  if (!mode_set && module_get_export_func(KERNEL_PID, "SceCtrl", 0x7823A5D1, 0x80F5E418, &f) >= 0)
+    mode_set = (int (*)(int))f;
+  if (!get || !mode_set) {
+    mi_stick_mode = -2;
+    return;
+  }
+  int m = 0, e = get(&m);
+  if (e >= 0 && m == SCE_CTRL_MODE_DIGITAL)
+    e = mode_set(SCE_CTRL_MODE_ANALOG);
+  mi_stick_mode = e < 0 ? e : m;
+}
+
+/* after a menu closed for the Vita's sleep: the sound again, or the sleep
+ * the game called off */
+static void menu_sleep_step(void) {
+  if (!ig_sleep_t)
+    return;
+  SceUInt64 t = now_us();
+  if (ig_state || !menu_pid) { /* a new press has the sound, or the game ended */
+    ig_sleep_t = 0;
+    if (!ig_state)
+      ig_mute_pid = 0;
+    return;
+  }
+  if (ig_sleep_asked) { /* the game leaves the front: it is going to sleep */
+    if (ig_pslock && t - ig_sleep_t < IG_SLEEP_MUTE_US)
+      return;
+    ig_sleep_asked = 0;
+    if (ig_pslock) { /* it didn't: paused again, not left running */
+      ig_sleep_t = 0;
+      ig_mute_pid = 0;
+      mi_sleep_failed++;
+      if (menu_is_game(app_last_pid) && t - app_last_t <= 100 * 1000)
+        ig_direct_start();
+      return;
+    }
+    ig_sleep_t = t;
+    ig_sleep_rtc = 0;
+    return;
+  }
+  if (ig_pslock && ig_sleep_rtc && ig_ask_sleep) {
+    SceUInt64 r = ig_rtc_now();
+    if (r >= ig_sleep_rtc && r - ig_sleep_rtc < IG_CALLED_OFF_US) {
+      ig_sleep_rtc = 0;
+      ig_sleep_asked = 1;
+      ig_sleep_t = t;
+      mi_sleep_asked++;
+      ig_ask_sleep();
+      return;
+    }
+  }
+  if (ig_pslock || t - ig_sleep_t >= IG_SLEEP_MUTE_US) {
+    ig_sleep_t = 0;
+    ig_mute_pid = 0;
+  }
+}
+
 /* From the ps thread, every 20 ms. */
 static void menu_poll(void) {
+  menu_stick_mode(ig_state == 2 || menu_on);
+  menu_sleep_step();
   static int prev;
   static SceUInt64 ps_down;
   if (!menu_ready || (!menu_pid && !menu_on && !menu_hold_until)) {
@@ -2091,6 +2215,10 @@ int rtlMenuInfo(int k) {
     case 22: r = (int)mi_sharp_on_us; break;
     case 23: r = (int)mi_sharp_read_us; break;
     case 24: r = mi_sharp_mem; break;
+    case 25: r = mi_stick_mode; break;
+    case 26: r = mi_sleeps; break;
+    case 27: r = (mi_sleep_asked & 0xFFFF) | mi_sleep_failed << 16; break;
+    case 28: r = (ig_rtc ? 1 : 0) | (ig_ask_sleep ? 2 : 0); break;
     default:
       break;
     }

@@ -1047,6 +1047,27 @@ static void menu_step(void) {
              m >> 8);
     sn_seen = sn;
   }
+  int sl = hide.ver >= RTL_MENU_THEME_VER ? rtlMenuInfo(26) : 0;
+  static int sl_seen;
+  if (sl > sl_seen) {
+    log_line("PS menu: closed, the game carries on (the Vita took it out of the front: going to sleep)");
+    sl_seen = sl;
+  }
+  int sa = hide.ver >= RTL_MENU_THEME_VER ? rtlMenuInfo(27) : 0;
+  static int sa_seen;
+  if (sa > 0 && sa != sa_seen) {
+    log_line("PS menu: the game called the sleep off: asked for it (%d so far, %d didn't sleep: paused again)", sa & 0xFFFF, sa >> 16);
+    sa_seen = sa;
+  }
+  int sm = hide.ver >= RTL_MENU_THEME_VER ? rtlMenuInfo(25) : -1; /* the sticks' mode, once a menu has opened */
+  if (sm != -1) {
+    static int st_seen; /* 1 the mode logged, 2 a move seen too */
+    int l = rtlMenuInfo(9), st = (l & 0xFF) < 64 || (l >> 8 & 0xFF) > 192 ? 2 : 1;
+    if (st > st_seen) {
+      log_line("PS menu: left stick: mode 0x%08X when opened, read from %d to %d (source %d)", sm, l & 0xFF, l >> 8 & 0xFF, l >> 16);
+      st_seen = st;
+    }
+  }
   int showing = (c & RTL_MENU_SHOWING) != 0;
   if (showing != hide.m_showing) {
     hide.m_showing = showing;
