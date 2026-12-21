@@ -618,7 +618,7 @@ function buildForm() {
     if (document.activeElement !== folder) folder.value = state.folder;
     const ok = folderOk(state.folder);
     fnote.className = ok ? "note" : "note bad";
-    fnote.textContent = ok ? "The theme's folder on the Vita. It follows the name until you change it. For a launcher's own theme, use the launcher's title ID, such as RETROFLOW."
+    fnote.textContent = ok ? "The theme's folder on the Vita. It follows the name until you change it. For a launcher's own theme, use the launcher's title ID, such as MYLAUNCH1."
       : "The folder's name can have letters A to Z, digits, spaces, - _ and ., at most 31, and isn't Full or Minimal.";
   });
   const [version, ...named] = of("");

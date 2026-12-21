@@ -121,8 +121,8 @@ The built-in texts are in all 20 of the Vita's languages, so a theme without its
 
 ```ini
 [button.quit]
-text_en=Back to RetroFlow
-text_fr=Retour à RetroFlow
+text_en=Back to My Launcher
+text_fr=Retour à My Launcher
 ```
 
 | The theme has | The Vita shows |
@@ -137,13 +137,15 @@ Codes: `da` `de` `en` `es` `fi` `fr` `it` `ja` `ko` `nl` `no` `pl` `pt` `ru` `sv
 
 ## For launcher developers
 
-Put a theme in a folder named after your launcher's title ID, such as `themes/RETROFLOW/`. It is used for the games your launcher starts, unless the person turned off **Use launcher themes** in the app (`launcher_themes=0`). Other launchers' games use the theme they chose.
+Put a theme in a folder named after your launcher's title ID, such as `themes/MYLAUNCH1/`. It is used for the games your launcher starts, unless the person turned off **Use launcher themes** in the app (`launcher_themes=0`). Other launchers' games use the theme they chose.
 
 Your launcher can install it and keep it up to date:
 
 1. Read `ux0:data/ReturnToLauncher/plugin.ver`, the version of the plugin that last started. Format 1 needs 1.3.0 or newer; with an older one or no file, leave it.
 2. No `themes/<your title ID>/theme.ini`: copy your theme.
 3. Otherwise read its `version` (none counts as 0). Lower than yours: replace the files. The same or higher: leave it.
+
+Raise `version` whenever you change the theme, or people who have it keep the old one. An update replaces the whole theme, with any changes someone made to it: tell people to copy it to a folder with another name first, and choose that one in the app with **Use launcher themes** off.
 
 Copy the icons first and `theme.ini` last, so a copy that was interrupted is done again. Only write to your own title ID's folder.
 

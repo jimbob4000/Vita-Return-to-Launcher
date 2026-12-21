@@ -30,12 +30,31 @@ Requires HENkaku/taiHEN. Tested on firmware 3.65.
 
 Press PS in a game your launcher started: the game pauses and the menu opens on its picture. The game stays paused until you choose, or until the Vita goes to sleep: then you wake up in the game. PS again resumes, and holding PS still opens the quick menu. Turn it off with **PS menu in games**, or `ps_menu=0`. **Minimal** (`ps_menu=2`) shows the three choices in one row, with no game icon or name.
 
-Its look can be changed with themes: eight come with the app, and you can make your own with the [theme designer](https://jimbob4000.github.io/Vita-Return-to-Launcher/designer/) in your browser, or by hand ([guide](docs/themes.md)).
-
 <p>
   <img src="docs/screenshots/ps_menu.jpg" width="49%" alt="The PS menu in a game">
   <img src="docs/screenshots/ps_menu_minimal.jpg" width="49%" alt="The minimal PS menu">
 </p>
+
+Its look can be changed with themes. These eight come with the app:
+
+<table>
+  <tr>
+    <td align="center" width="25%"><a href="docs/screenshots/themes/blackout_row.jpg"><img src="docs/screenshots/themes/blackout_row.jpg" alt="The Blackout Row theme"></a><br>Blackout Row</td>
+    <td align="center" width="25%"><a href="docs/screenshots/themes/blue_tiles.jpg"><img src="docs/screenshots/themes/blue_tiles.jpg" alt="The Blue Tiles theme"></a><br>Blue Tiles</td>
+    <td align="center" width="25%"><a href="docs/screenshots/themes/classic_blue.jpg"><img src="docs/screenshots/themes/classic_blue.jpg" alt="The Classic Blue theme"></a><br>Classic Blue</td>
+    <td align="center" width="25%"><a href="docs/screenshots/themes/glass_card.jpg"><img src="docs/screenshots/themes/glass_card.jpg" alt="The Glass Card theme"></a><br>Glass Card</td>
+  </tr>
+  <tr>
+    <td align="center" width="25%"><a href="docs/screenshots/themes/midnight_sidebar.jpg"><img src="docs/screenshots/themes/midnight_sidebar.jpg" alt="The Midnight Sidebar theme"></a><br>Midnight Sidebar</td>
+    <td align="center" width="25%"><a href="docs/screenshots/themes/midnight_sidebar_right.jpg"><img src="docs/screenshots/themes/midnight_sidebar_right.jpg" alt="The Midnight Sidebar Right theme"></a><br>Midnight Sidebar Right</td>
+    <td align="center" width="25%"><a href="docs/screenshots/themes/plain_black.jpg"><img src="docs/screenshots/themes/plain_black.jpg" alt="The Plain Black theme"></a><br>Plain Black</td>
+    <td align="center" width="25%"><a href="docs/screenshots/themes/slate_list.jpg"><img src="docs/screenshots/themes/slate_list.jpg" alt="The Slate List theme"></a><br>Slate List</td>
+  </tr>
+</table>
+
+Choose one in the app's **Settings**, or make your own with the [theme designer](https://jimbob4000.github.io/Vita-Return-to-Launcher/designer/) in your browser, or by hand ([guide](docs/themes.md)). A launcher can also [bring its own](#for-launcher-developers).
+
+Good to know about the menu:
 
 - **Only once the game has loaded.** On a game's start-up image, PS opens LiveArea as before.
 - **Games with their own PS-button menu** (DSVita, for example): choose **Resume game**, and the game's own menu works as usual.
@@ -116,6 +135,16 @@ If the Vita ever doesn't start properly, hold **L** while powering on to start w
 ## Versions
 
 The plugin and the app share one version, set in the `VERSION` file (`MAJOR.MINOR.PATCH`; minor and patch stay 0–9 because the Vita's app version is `XX.YY`, so 1.2.3 is `01.23`). Releases are tagged `vX.Y.Z`; changes are listed in [CHANGELOG.md](CHANGELOG.md).
+
+## For launcher developers
+
+Your launcher can give the PS menu its own look in the games it starts:
+
+1. **Make a theme** in the [theme designer](https://jimbob4000.github.io/Vita-Return-to-Launcher/designer/), or start from one of the [example themes](themes).
+2. **Save it** in `ux0:data/ReturnToLauncher/themes/<your title ID>/`, such as `themes/MYLAUNCH1/`. It is used unless the person turned off **Use launcher themes**.
+3. **Raise `version`** in `theme.ini` each time you change it. Have your launcher copy the theme when none is installed, or when the installed one's `version` is lower.
+
+Themes need version 1.3.0 or newer: check `ux0:data/ReturnToLauncher/plugin.ver` first. The [guide](docs/themes.md#for-launcher-developers) has the steps in full, and how to add your own words in other languages.
 
 ## Building
 
