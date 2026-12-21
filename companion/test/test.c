@@ -369,7 +369,7 @@ static void settings_tests(void) {
     theme_info("", 0, nm, sizeof(nm), &v);
     check("theme.ini without them: no name, version 0", !nm[0] && v == 0);
 
-    check("six example themes", theme_bundled_count() == 6);
+    check("eight example themes", theme_bundled_count() == 8);
     for (int i = 0; i < theme_bundled_count(); i++) { /* make_shipped.py was run */
       unsigned crc = 0;
       v = -1;

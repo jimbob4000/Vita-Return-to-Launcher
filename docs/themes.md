@@ -16,7 +16,7 @@ Choose a theme in the app: in **Settings**, Cross on **PS menu in games** opens 
 
 The **[theme designer](https://jimbob4000.github.io/Vita-Return-to-Launcher/designer/)** makes one in your browser: change the settings or drag the parts, see the menu as the Vita draws it in each of its languages, and download the folder as a zip. It opens a theme's zip to change it, too. Nothing leaves your browser. Its text uses your browser's font, so on the Vita text is a little different in width.
 
-Or start from a copy of one of the [example themes](../themes), under a new name. The app updates its own six, but never one that was changed.
+Or start from a copy of one of the [example themes](../themes), under a new name. The app updates its own eight, but never one that was changed.
 
 If a launcher's theme can't be used, the one you chose shows; if that can't, a built-in one does, and the log (**View log** in the app) says why. The app's list says it too, where the picture would be.
 

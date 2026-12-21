@@ -593,9 +593,9 @@ function iconRow(n, name) {
   refreshers.push(() => { r.hidden = !num("icons|show"); });
   return r;
 }
-let standard = {}; // the icons every example theme with icons has
+let standard = {}, shipped = {}; // the icons "Use the standard icons" gives; every example theme's, by button
 const sameIcon = (a, b) => a === b || !!a && !!b && a.png.length === b.png.length && a.png.every((x, i) => x === b.png[i]);
-const ownIcons = () => Object.fromEntries(ICONS.filter(n => state.icons[n] && !sameIcon(state.icons[n], standard[n])).map(n => [n, state.icons[n]]));
+const ownIcons = () => Object.fromEntries(ICONS.filter(n => state.icons[n] && !shipped[n].some(c => sameIcon(state.icons[n], c))).map(n => [n, state.icons[n]]));
 function standardIcons(all) {
   const o = { ...state.icons };
   for (const n of ICONS) if (all || !o[n]) o[n] = standard[n];
@@ -1147,7 +1147,7 @@ function withMine(from) {
 // state.base: the theme you started from, which Reset puts back
 async function presetBase(n) {
   const t = D.themes[n - 2], icons = {};
-  if (t) for (const i in t.icons) { const c = await pictureOf(png(fromBase64(t.icons[i])), 128); icons[i] = sameIcon(c, standard[i]) ? standard[i] : c; }
+  if (t) for (const i in t.icons) { const c = await pictureOf(png(fromBase64(t.icons[i])), 128); icons[i] = shipped[i].find(x => sameIcon(c, x)) || c; }
   return { preset: String(n), name: t ? t.name : n === 1 ? "Minimal" : "Full", set: readIni(t ? t.ini : n === 1 ? str(E.e_builtin_ini(1)) : "").set, icons };
 }
 async function usePreset(n) { // your own icons come along; hidden if the theme shows none
@@ -1186,8 +1186,10 @@ async function start() {
     keys.push(k);
     byId[k.id] = k;
   }
-  const first = D.themes.find(t => t.icons.resume);
-  for (const n of ICONS) standard[n] = await pictureOf(png(fromBase64(first.icons[n])), 128);
+  for (const n of ICONS) {
+    shipped[n] = await Promise.all([...new Set(D.themes.map(t => t.icons[n]).filter(Boolean))].map(i => pictureOf(png(fromBase64(i)), 128)));
+    standard[n] = shipped[n][0]; // Blackout Row's
+  }
   // a made-up game's icon
   const ic = document.createElement("canvas"), g = ic.getContext("2d");
   ic.width = ic.height = 128;
