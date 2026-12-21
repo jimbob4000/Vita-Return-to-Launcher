@@ -48,9 +48,9 @@ text=#FFFFFF
 
 | `[background]` | |
 |---|---|
-| `source` | `game` (the paused game, blurred) or `color` |
+| `source` | `game` (the paused game) or `color` |
 | `color`, `color_bottom` | For `source=color`; with `color_bottom`, a gradient |
-| `blur` | 1 to 4 |
+| `blur` | 1 to 4; `0`: the game's picture as it is, not blurred. The menu takes longer to open (about 0.2 seconds) and needs more memory: up to 1 MB while it is open, and about 1.2 MB more for a moment as it opens. With less to spare, part of the menu can appear a moment late, or the blurred picture shows |
 | `overlay`, `overlay_opacity` | A colour over the game's picture |
 
 | `[panel]` | A shape behind the menu |

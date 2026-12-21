@@ -345,7 +345,7 @@ const LABEL = { // what the settings are called here; the rest: their own name
   "text_opacity": "Text opacity", "position": "Placed", "tint": "Colours", "fade": "Fade the ends", "reach": "Reach past buttons",
   "gap": "Gap", "buttons|padding": "Side padding", "show": "Show",
 };
-const CHOICE = { "background|source": { game: "The game, blurred", color: "A colour" }, "panel|around": { none: "Anywhere", buttons: "Around the buttons" },
+const CHOICE = { "background|source": { game: "The paused game", color: "A colour" }, "panel|around": { none: "Anywhere", buttons: "Around the buttons" },
   "buttons|direction": { vertical: "Stacked", horizontal: "Side by side" }, "buttons|anchor": { left: "Its left edge", center: "Its middle", right: "Its right edge" },
   "buttons|width_mode": { fixed: "Fixed", equal: "Equal, fits widest text", fit: "Each fits its text" },
   "buttons|label": { always: "Always", active: "Only highlighted", none: "Never" }, "buttons|label_position": { inside: "Inside", below: "Below" },

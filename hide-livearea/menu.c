@@ -35,6 +35,8 @@ static struct {
 } menu_to;
 static inline uint32_t *menu_dst_row(uint32_t *fb, int y);
 #define ML_DST_ROW(fb, y) menu_dst_row((fb), (y))
+static int gf_sharp_row(int y, int xa, int xb, uint32_t *o); /* the game's own picture (gf_open) */
+#define ML_SHARP_ROW(y, xa, xb, o) gf_sharp_row((y), (xa), (xb), (o))
 #include "menu_layers.h"
 static inline uint32_t *menu_dst_row(uint32_t *fb, int y) {
   if (menu_strip)
@@ -942,6 +944,213 @@ static char *gf_base;
 static int gf_pitch;
 static int gf_sc = 1; /* 2: the game's frame is 480 x 272 (Adrenaline at times): the menu shrunk 2 x 2 */
 static int gf_bg = -1; /* the background made at the press */
+/* A sharp background (the theme's blur=0): the menu is drawn on the game's
+ * own frame, so each row of it is read just before the menu covers it. What
+ * a highlight move redraws, the three items' boxes, is copied first, in a
+ * block of its own until the menu closes. No room for it, or not readable:
+ * the blurred background, as with blur=2.
+ * Read and drawn a few rows at a time, the menu was seen to come down the
+ * screen (about 150 ms, 1.3.0-dev10): the frame is read whole into memory
+ * had only for that, the menu put together there, and copied on at once.
+ * 2 MB in one block was refused in DaedalusX64 (dev11: the menu came in two
+ * halves; about 2.1 MB is free there, the menu's other memory included). So:
+ * three bytes a pixel, 1.5 MB, in GF_PIECES blocks, the first ones in the
+ * off-screen area. Fewer to be had: in so many parts; none: as before. */
+#define GF_KEEP_MAX (1024 * 1024)
+enum { GF_GRID, GF_FRAME, GF_KEPT, GF_WHOLE };
+#define GF_CALL_ROWS 4 /* rows copied in one call: MO_STRIP */
+#define GF_PIECES 17   /* 32 rows each (16 at half size) */
+_Static_assert(ML_H / 2 % GF_PIECES == 0 && ML_H / 2 / GF_PIECES % GF_CALL_ROWS == 0, "whole pieces");
+static int gf_from; /* where gf_sharp_row reads */
+static SceUID gf_keep_uid = -1;
+static uint8_t *gf_keep[ML_ROWS]; /* three bytes a pixel, each row GF_ROW3 bytes */
+#define GF_ROW3(w) (((w) * 3 + 3) & ~3)
+static int gf_keep_box[ML_ROWS][4]; /* in the frame's own pixels */
+static volatile int mi_sharp_n, mi_sharp; /* for the plugin's log: menus asking for it; the last one: 1 sharp, 2 no memory, 3 not readable */
+static volatile unsigned mi_sharp_us, mi_sharp_kb, mi_sharp_on_us; /* on: from the first copy onto the screen to the last */
+static volatile int mi_sharp_parts; /* copied on in so many parts; 0: a few rows at a time */
+static volatile unsigned mi_sharp_read_us;
+static volatile int mi_sharp_mem; /* pieces in the off-screen area, | << 8 in blocks of their own */
+/* the frame's rows gf_whole_y to gf_whole_y + gf_whole_n - 1, ML_W (or half)
+ * wide, gf_piece_rows in each piece */
+static uint8_t *gf_piece[GF_PIECES];
+static SceUID gf_piece_uid[GF_PIECES];
+static int gf_pieces, gf_piece_rows, gf_whole_y, gf_whole_n;
+static uint8_t *gf_whole_row(int y) {
+  y -= gf_whole_y;
+  return gf_piece[y / gf_piece_rows] + (y % gf_piece_rows) * GF_ROW3(ML_W >> (gf_sc == 2));
+}
+/* n pixels to three bytes each and back; d, s: a row's start (4-aligned) */
+static void gf_pack(uint8_t *d, const uint32_t *s, int n) {
+  uint32_t *w = (uint32_t *)d;
+  for (; n >= 4; n -= 4, s += 4, w += 3) {
+    uint32_t a = s[0], b = s[1], c = s[2], e = s[3];
+    w[0] = (a & 0xFFFFFF) | b << 24;
+    w[1] = (b >> 8 & 0xFFFF) | c << 16;
+    w[2] = (c >> 16 & 0xFF) | e << 8;
+  }
+  for (d = (uint8_t *)w; n > 0; n--, s++, d += 3) {
+    d[0] = (uint8_t)*s;
+    d[1] = (uint8_t)(*s >> 8);
+    d[2] = (uint8_t)(*s >> 16);
+  }
+}
+static void gf_unpack(uint32_t *d, const uint8_t *s, int from, int n) { /* from pixel `from` on */
+  for (s += from * 3; n > 0 && from & 3; n--, from++, s += 3)
+    *d++ = 0xFF000000u | (uint32_t)s[2] << 16 | (uint32_t)s[1] << 8 | s[0];
+  const uint32_t *w = (const uint32_t *)s;
+  for (; n >= 4; n -= 4, d += 4, w += 3) {
+    uint32_t a = w[0], b = w[1], c = w[2];
+    d[0] = 0xFF000000u | a;
+    d[1] = 0xFF000000u | a >> 24 | b << 8;
+    d[2] = 0xFF000000u | b >> 16 | c << 16;
+    d[3] = 0xFF000000u | c >> 8;
+  }
+  for (s = (const uint8_t *)w; n > 0; n--, s += 3)
+    *d++ = 0xFF000000u | (uint32_t)s[2] << 16 | (uint32_t)s[1] << 8 | s[0];
+}
+static int gf_sharp_row(int y, int xa, int xb, uint32_t *o) {
+  int s = gf_sc == 2, x0 = xa >> s, x1 = (xb + s) >> s, n = x1 - x0;
+  y >>= s;
+  if (gf_from == GF_FRAME) {
+    if (menu_copy_proc(ig_pid, o + xa, gf_base + ((SceSize)y * gf_pitch + x0) * 4, (SceSize)n * 4) < 0)
+      return 0;
+  } else if (gf_from == GF_WHOLE) {
+    if (y < gf_whole_y || y >= gf_whole_y + gf_whole_n)
+      return 0;
+    gf_unpack(o + xa, gf_whole_row(y), x0, n);
+  } else if (gf_from == GF_KEPT) {
+    int i = 0;
+    while (i < ML_ROWS && (x0 < gf_keep_box[i][0] || x1 > gf_keep_box[i][2] || y < gf_keep_box[i][1] || y >= gf_keep_box[i][3]))
+      i++;
+    if (i == ML_ROWS)
+      return 0;
+    const int *b = gf_keep_box[i];
+    gf_unpack(o + xa, gf_keep[i] + (y - b[1]) * GF_ROW3(b[2] - b[0]), x0 - b[0], n);
+  } else {
+    return 0;
+  }
+  if (s) /* half size: each pixel twice, from the right */
+    for (int x = xb - 1; x > xa; x--)
+      o[x] = o[xa + (x >> 1) - x0];
+  return 1;
+}
+static void gf_whole_free(void) {
+  while (gf_pieces > 0)
+    if (gf_piece_uid[--gf_pieces] >= 0)
+      ksceKernelFreeMemBlock(gf_piece_uid[gf_pieces]);
+  gf_whole_n = 0;
+}
+/* memory for the whole frame, or for as much of it as there is */
+static void gf_whole_get(void) {
+  int s = gf_sc == 2;
+  gf_whole_free();
+  gf_piece_rows = (ML_H >> s) / GF_PIECES;
+  SceSize size = (SceSize)gf_piece_rows * GF_ROW3(ML_W >> s);
+  /* the off-screen area: only highlight moves use it */
+  for (SceSize at = 0; gf_stage && at + size <= gf_stage_bytes && gf_pieces < GF_PIECES; at += size) {
+    gf_piece_uid[gf_pieces] = -1;
+    gf_piece[gf_pieces++] = (uint8_t *)gf_stage + at;
+  }
+  mi_sharp_mem = gf_pieces;
+  while (gf_pieces < GF_PIECES) {
+    void *p = NULL;
+    SceUID u = ksceKernelAllocMemBlock("rtl_ps_menu_whole", SCE_KERNEL_MEMBLOCK_TYPE_KERNEL_ROOT_RW, (size + 0xFFF) & ~0xFFF, NULL);
+    if (u < 0)
+      break;
+    if (ksceKernelGetMemBlockBase(u, &p) < 0) {
+      ksceKernelFreeMemBlock(u);
+      break;
+    }
+    gf_piece_uid[gf_pieces] = u;
+    gf_piece[gf_pieces++] = p;
+    mi_sharp_mem += 1 << 8;
+  }
+}
+/* the frame's rows into the pieces (on 0), or the pieces onto the frame (1) */
+static int gf_whole_move(int on) {
+  int w = ML_W >> (gf_sc == 2), step = gf_pitch == w ? GF_CALL_ROWS : 1;
+  uint32_t *st = (uint32_t *)(gf_mem + MO_STRIP);
+  for (int y = gf_whole_y; y < gf_whole_y + gf_whole_n; y += step) {
+    char *at = gf_base + (SceSize)y * gf_pitch * 4;
+    if (!on && menu_copy_proc(ig_pid, st, at, (SceSize)(step * w) * 4) < 0)
+      return 0;
+    for (int i = 0; i < step; i++)
+      on ? gf_unpack(st + i * w, gf_whole_row(y + i), 0, w) : gf_pack(gf_whole_row(y + i), st + i * w, w);
+    if (on)
+      ig_copy_to(ig_pid, at, st, (SceSize)(step * w) * 4);
+  }
+  return 1;
+}
+static int gf_whole_read(int y) {
+  int left = (ML_H >> (gf_sc == 2)) - y, cap = gf_pieces * gf_piece_rows;
+  SceUInt64 t0 = now_us();
+  gf_whole_y = y;
+  gf_whole_n = left < cap ? left : cap;
+  if (!gf_whole_move(0))
+    gf_whole_n = 0;
+  mi_sharp_read_us += (unsigned)(now_us() - t0);
+  return gf_whole_n > 0;
+}
+static void gf_sharp_free(void) {
+  gf_whole_free();
+  gf_from = GF_GRID;
+  if (gf_keep_uid >= 0)
+    ksceKernelFreeMemBlock(gf_keep_uid);
+  gf_keep_uid = -1;
+}
+/* before anything is drawn on the frame */
+static void gf_sharp_get(void) {
+  gf_sharp_free();
+  if (!ml_sharp(menu_sc) || menu_bg != RTL_MENU_BG_OK || !menu_copy_proc)
+    return;
+  int s = gf_sc == 2;
+  SceSize size = 0;
+  for (int i = 0; i < ML_ROWS; i++) { /* whole 2 x 2 blocks, as gf_set_focus draws them */
+    const int *f = menu_sc->box[i];
+    int *b = gf_keep_box[i];
+    b[0] = (f[0] & ~1) >> s;
+    b[1] = f[1] >> s;
+    b[2] = ((f[2] + 1) & ~1) >> s;
+    b[3] = (f[3] + s) >> s;
+    size += (SceSize)(GF_ROW3(b[2] - b[0]) * (b[3] - b[1]));
+  }
+  mi_sharp = 2;
+  mi_sharp_parts = 0;
+  mi_sharp_on_us = 0;
+  mi_sharp_read_us = 0;
+  size = (size + 0xFFF) & ~0xFFF;
+  mi_sharp_kb = size / 1024;
+  void *p = NULL;
+  if (size <= GF_KEEP_MAX)
+    gf_keep_uid = ksceKernelAllocMemBlock("rtl_ps_menu_behind", SCE_KERNEL_MEMBLOCK_TYPE_KERNEL_ROOT_RW, size, NULL);
+  if (gf_keep_uid < 0 || ksceKernelGetMemBlockBase(gf_keep_uid, &p) < 0) {
+    gf_sharp_free();
+    return;
+  }
+  gf_whole_get();
+  if (gf_pieces && !gf_whole_read(0))
+    gf_whole_free();
+  uint8_t *d = p;
+  uint32_t *row = (uint32_t *)(gf_mem + MO_STRIP);
+  for (int i = 0; i < ML_ROWS; i++) {
+    const int *b = gf_keep_box[i];
+    int w = b[2] - b[0];
+    gf_keep[i] = d;
+    for (int y = b[1]; y < b[3]; y++, d += GF_ROW3(w)) {
+      if (y < gf_whole_n) {
+        gf_unpack(row, gf_whole_row(y), b[0], w);
+      } else if (menu_copy_proc(ig_pid, row, gf_base + ((SceSize)y * gf_pitch + b[0]) * 4, (SceSize)w * 4) < 0) {
+        gf_sharp_free();
+        mi_sharp = 3;
+        return;
+      }
+      gf_pack(d, row, w);
+    }
+  }
+  mi_sharp = 1;
+  gf_from = GF_FRAME;
+}
 static int gf_alloc(void) {
   SceSize st = MENU_STAGE_FULL;
   SceUID u = ksceKernelAllocMemBlock("rtl_ps_menu_game", SCE_KERNEL_MEMBLOCK_TYPE_KERNEL_ROOT_RW, MENU_MEM_SIZE + st, NULL);
@@ -963,6 +1172,7 @@ static int gf_alloc(void) {
 }
 static void gf_free(void) {
   gf_on = 0;
+  gf_sharp_free();
   if (menu_mem == gf_mem)
     menu_mem = NULL;
   if (gf_uid >= 0)
@@ -1037,6 +1247,33 @@ static void gf_paint(int y0, int y1, int xa, int xb) {
     gf_copy(buf, y, ye, xa, xb);
   }
 }
+/* The whole menu, put together in the pieces. 0: not drawn, or only its
+ * first parts (*done rows of the screen). */
+static int gf_paint_whole(int *done) {
+  int s = gf_sc == 2, h = ML_H >> s;
+  SceUInt64 t0 = 0;
+  *done = 0;
+  mi_sharp_parts = 0;
+  for (int y = 0; y < h; y += gf_whole_n) {
+    if (y && !gf_whole_read(y))
+      return 0;
+    gf_from = GF_WHOLE;
+    uint32_t *st = (uint32_t *)(gf_mem + MO_STRIP);
+    for (int p = y; p < y + gf_whole_n; p++) { /* in place: a row is read before it is written */
+      gf_compose(st, p << s, (p + 1) << s, 0, ML_W);
+      for (int x = 0; s && x < ML_W; x += 2)
+        st[x >> 1] = gf_avg4(st[x], st[x + 1], st[ML_W + x], st[ML_W + x + 1]);
+      gf_pack(gf_whole_row(p), st, ML_W >> s);
+    }
+    if (!t0)
+      t0 = now_us();
+    gf_whole_move(1);
+    mi_sharp_on_us = (unsigned)(now_us() - t0);
+    mi_sharp_parts++;
+    *done = (y + gf_whole_n) << s;
+  }
+  return 1;
+}
 static void gf_set_focus(int f) {
   if (f < 0 || f >= ML_ROWS || f == menu_focus)
     return;
@@ -1086,7 +1323,21 @@ static int gf_open(char *base, int pitch) {
   menu_focus = 0;
   gf_on = 1;
   gf_choice = 0;
-  gf_paint(0, ML_H, 0, ML_W);
+  SceUInt64 t0 = now_us();
+  gf_sharp_get();
+  int done = 0;
+  if (!gf_whole_n || !gf_paint_whole(&done)) {
+    if (gf_from == GF_WHOLE)
+      gf_from = GF_FRAME;
+    gf_paint(done, ML_H, 0, ML_W);
+  }
+  gf_whole_free();
+  if (gf_from != GF_GRID)
+    gf_from = GF_KEPT; /* the frame is the menu now */
+  if (ml_sharp(menu_sc)) {
+    mi_sharp_us = (unsigned)(now_us() - t0);
+    mi_sharp_n++;
+  }
   return 1;
 }
 
@@ -1834,6 +2085,12 @@ int rtlMenuInfo(int k) {
     case 16: r = 0; break; /* was the display's answer to the half-size screen: the frame trampoline doesn't see it */
     case 17: r = ig_adr_n; break;
     case 18: r = ig_adr_last; break;
+    case 19: r = mi_sharp_n; break;
+    case 20: r = mi_sharp | (int)mi_sharp_kb << 4 | mi_sharp_parts << 16; break;
+    case 21: r = (int)mi_sharp_us; break;
+    case 22: r = (int)mi_sharp_on_us; break;
+    case 23: r = (int)mi_sharp_read_us; break;
+    case 24: r = mi_sharp_mem; break;
     default:
       break;
     }

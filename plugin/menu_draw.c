@@ -383,7 +383,7 @@ static int md_layout(MdArt *a, const Theme *t, const char *title, const char *co
     a->sc.icon[1] = t->icon.y;
     a->sc.icon[2] = t->icon.size;
   }
-  a->sc.blur = t->bg.blur;
+  a->sc.blur = t->bg.blur || t->bg.source != TH_BG_COLOR ? t->bg.blur : 1; /* 0, sharp: only the game's picture */
   a->sc.keep = 256 - (t->bg.overlay_opacity * 256 + 50) / 100;
   for (int c = 0; c < 3; c++)
     a->sc.over[c] = (t->bg.overlay >> (16 - 8 * c)) & 0xFF;

@@ -10,6 +10,7 @@ One version covers the plugin and the app; it is set in `VERSION`.
 - **Full and Minimal** are now two built-in themes and look the same as before. A theme that can't be used gives way to them; the log says why.
 - Eight example themes come with the app: Blackout Row, Blue Tiles, Classic Blue, Glass Card, Midnight Sidebar, Midnight Sidebar Right, Plain Black and Slate List. Update plugin copies them, and updates them later unless you changed them. The guide is `docs/themes.md`.
 - **Theme designer** ([in your browser](https://jimbob4000.github.io/Vita-Return-to-Launcher/designer/)): every setting, with the menu drawn by the plugin's own code as you change it, in all 20 languages; drag parts to move them; download and open themes as zips. Its source is `docs/designer` and `designer/`.
+- `blur=0` in a theme shows the game's picture sharp, not blurred. If a game can't spare the memory for it, the blurred one shows.
 - The app lists themes by the name they show.
 - Both plugins must be updated: with an older kernel plugin the PS menu shows in plain English.
 

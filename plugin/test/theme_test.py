@@ -83,6 +83,18 @@ for style in (0, 1):
     m.draw("A Game", texts[1])
     moves("built-in %d" % style)
 
+# a sharp background: the game's own pixels under the overlay
+bad = m.theme(0, "[background]\nblur=0\noverlay=#204060\noverlay_opacity=50\n")
+r = m.draw("A Game", texts[1])[0]
+s, k = m.screen(bg, None, 0), m.scene().keep
+ok("blur=0 is understood", bad == (0, 0) and r == 0 and m.scene().blur == 0, bad)
+ok("  the game's picture, darkened, pixel for pixel",
+   all(s[(y * 960 + x) * 4 + c] == (bg[(y * 960 + x) * 4 + c] * k + (0x20, 0x40, 0x60)[c] * (256 - k)) >> 8
+       for y in (0, 1, 7, 300, 543) for x in range(0, 200) for c in range(3)))
+moves("sharp")
+m.theme(0, "[background]\nblur=0\nsource=color\n")
+ok("  not for a colour", m.draw("A Game", texts[1])[0] == 0 and m.scene().blur > 0)
+
 # the example themes, in every language
 root = os.path.join(T.HERE, "..", "..", "themes")
 for t in sorted(os.listdir(root)):

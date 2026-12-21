@@ -1036,6 +1036,17 @@ static void menu_step(void) {
     log_line("PS menu: Adrenaline's LiveArea request held, then %s", how[w >= 1 && w <= 4 ? w : 0]);
     an_seen = an;
   }
+  int sn = hide.ver >= RTL_MENU_THEME_VER ? rtlMenuInfo(19) : 0; /* menus with a sharp background asked for */
+  static int sn_seen;
+  if (sn > sn_seen) {
+    static const char *const how[] = {"not drawn", "drawn", "no memory, blurred instead", "not readable, blurred instead"};
+    int r = rtlMenuInfo(20);
+    int m = rtlMenuInfo(24);
+    log_line("PS menu: sharp background: %s (%d KB kept, drawn in %d ms, reading %d, on screen in %d parts %d; memory %d+%d of 17)",
+             how[r & 3], r >> 4 & 0xFFF, rtlMenuInfo(21) / 1000, rtlMenuInfo(23) / 1000, r >> 16, rtlMenuInfo(22) / 1000, m & 0xFF,
+             m >> 8);
+    sn_seen = sn;
+  }
   int showing = (c & RTL_MENU_SHOWING) != 0;
   if (showing != hide.m_showing) {
     hide.m_showing = showing;

@@ -32,6 +32,13 @@
 #define ML_DST_ROW(fb, y) ((fb) + (y) * ML_W)
 #endif
 
+/* 1.3.0, blur 0 (ml_sharp): the game's own picture instead of the grid.
+ * Puts its pixels xa .. xb - 1 of screen row y in o[xa ..]; 0: not to be
+ * had, the grid then. Defined before including this file, or never sharp. */
+#ifndef ML_SHARP_ROW
+#define ML_SHARP_ROW(y, xa, xb, o) 0
+#endif
+
 #define ML_W 960
 #define ML_H 544
 #define ML_ROWS 3 /* Resume, Quit, LiveArea: in this order for moves */
@@ -42,6 +49,7 @@
 #define ML_GH 68
 #define ML_CELL 8
 #define ML_BLUR_MAX 4
+#define ML_BLUR_USUAL 2 /* the grid's, where a sharp background can't be had */
 
 /* 1.3.0: the scene, from the theme (rtlMenuLayer RTL_MENU_LAYER_SCENE).
  * Only ints: copied whole from the plugin, checked by ml_scene_ok. */
@@ -49,7 +57,7 @@ typedef struct {
   int box[ML_ROWS][4]; /* x0, y0, x1, y1: what a highlight changes */
   int hit[ML_ROWS][4]; /* where a touch counts */
   int icon[3];         /* the game icon: x, y, size; size 0: none */
-  int blur;            /* background: passes, 0 .. ML_BLUR_MAX */
+  int blur;            /* background: passes, 1 .. ML_BLUR_MAX; 0: sharp */
   int keep;            /* how much of the game's picture stays, 0 .. 256 */
   int over[3];         /* the overlay's r, g, b, over the rest of it */
 } MlScene;
@@ -57,6 +65,7 @@ typedef struct {
 static inline int ml_rect_ok(const int *r) {
   return r[0] >= 0 && r[1] >= 0 && r[2] <= ML_W && r[3] <= ML_H && r[0] < r[2] && r[1] < r[3];
 }
+static inline int ml_sharp(const MlScene *s) { return s->blur == 0; }
 /* 1: safe to draw and to use (inside the screen, boxes apart) */
 static inline int ml_scene_ok(const MlScene *s) {
   for (int i = 0; i < ML_ROWS; i++) {
@@ -207,7 +216,7 @@ static inline void ml_grid_add(uint16_t *sums, int gy, const uint32_t *row, int 
 static inline void ml_grid_finish(const uint16_t *sums, uint8_t *out, uint8_t *tmp, const MlScene *sc) {
   for (int i = 0; i < ML_GW * ML_GH * 3; i++)
     out[i] = (uint8_t)((sums[i] + 4) >> 3);
-  for (int pass = 0; pass < sc->blur; pass++) {
+  for (int pass = 0; pass < (sc->blur ? sc->blur : ML_BLUR_USUAL); pass++) {
     for (int y = 0; y < ML_GH; y++)
       for (int x = 0; x < ML_GW; x++)
         for (int c = 0; c < 3; c++) {
@@ -292,7 +301,15 @@ static inline void ml_compose(uint32_t *fb, uint32_t *fb2, int y0, int y1, int x
     ml_xinit = scratch;
   }
   for (int y = y0; y < y1; y++) {
-    if (grid) {
+    if (grid && ml_sharp(sc) && ML_SHARP_ROW(y, xa, xb, row)) {
+      /* the overlay over it, red and blue at once */
+      unsigned k = (unsigned)sc->keep, n = 256 - k;
+      uint32_t orb = ((uint32_t)sc->over[2] << 16 | (uint32_t)sc->over[0]) * n, og = ((uint32_t)sc->over[1] << 8) * n;
+      for (int x = xa; x < xb; x++) {
+        uint32_t c = row[x];
+        row[x] = 0xFF000000u | (((c & 0xFF00FF) * k + orb) >> 8 & 0xFF00FF) | (((c & 0xFF00) * k + og) >> 8 & 0xFF00);
+      }
+    } else if (grid) {
       /* the background, once per 2 x 2 pixels (it is a blur: no visible
        * difference), kept for the next row */
       static const uint8_t *bg_grid;

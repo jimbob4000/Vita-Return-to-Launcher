@@ -20,6 +20,8 @@ void *memset(void *d, int c, size_t n) {
 
 static const uint32_t *kept_row(int k, int y);
 #define ML_ROW(layer, k, y) ((void)(layer), kept_row((k), (y)))
+static int game_row(int y, int xa, int xb, uint32_t *o);
+#define ML_SHARP_ROW(y, xa, xb, o) game_row((y), (xa), (xb), (o))
 #include "../plugin/menu_draw.c"
 
 #define BAND 24
@@ -43,6 +45,12 @@ static const uint32_t *kept_row(int k, int y) {
   unsigned o = off[k * ML_H + y];
   ml_unpack_row(rows + o, store.len - o, r[k]);
   return r[k];
+}
+
+static int game_row(int y, int xa, int xb, uint32_t *o) { /* a sharp background */
+  for (int x = xa; x < xb; x++)
+    o[x] = game[y * ML_W + x];
+  return 1;
 }
 
 __attribute__((import_module("page"), import_name("text"))) int page_text(const char *s, int size, int bold, uint8_t *a,

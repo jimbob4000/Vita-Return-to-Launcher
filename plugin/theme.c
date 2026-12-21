@@ -100,7 +100,7 @@ static const ThKey th_keys[] = {
     {"background", "source", TK_ENUM, TH_AT(bg.source), 0, 0, "game|color"},
     {"background", "color", TK_COLOR, TH_AT(bg.color), 0, 0, 0},
     {"background", "color_bottom", TK_COLOR, TH_AT(bg.color2), 0, 1, 0},
-    {"background", "blur", TK_INT, TH_AT(bg.blur), 1, 4, 0},
+    {"background", "blur", TK_INT, TH_AT(bg.blur), 0, 4, 0},
     {"background", "overlay", TK_COLOR, TH_AT(bg.overlay), 0, 0, 0},
     {"background", "overlay_opacity", TK_INT, TH_AT(bg.overlay_opacity), 0, 100, 0},
     {"panel", "show", TK_BOOL, TH_AT(panel.show), 0, 0, 0},

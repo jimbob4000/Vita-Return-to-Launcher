@@ -9,6 +9,8 @@
 static const uint32_t *lib_row(int k, int y);
 #define ML_ROW(layer, k, y) ((void)(layer), lib_row((k), (y)))
 #include <stdint.h>
+static int lib_sharp_row(int y, int xa, int xb, uint32_t *o);
+#define ML_SHARP_ROW(y, xa, xb, o) lib_sharp_row((y), (xa), (xb), (o))
 #include "../menu_draw.c"
 
 #define CAP (1 << 22)
@@ -24,6 +26,12 @@ static const uint32_t *lib_row(int k, int y) {
   static uint32_t rows[2][ML_W];
   ml_unpack_row(data + off[k * ML_H + y], store.len - off[k * ML_H + y], rows[k]);
   return rows[k];
+}
+
+static const uint32_t *game; /* the game's frame, for a sharp background */
+static int lib_sharp_row(int y, int xa, int xb, uint32_t *o) {
+  memcpy(o + xa, game + y * ML_W + xa, (size_t)(xb - xa) * 4);
+  return 1;
 }
 
 /* built_in: 0 Full, 1 Minimal; then ini over it. The settings not understood. */
@@ -88,6 +96,7 @@ void lib_screen(uint32_t *fb, const uint32_t *bg, const uint32_t *icon, int focu
   static uint8_t grid[ML_GW * ML_GH * 3], tmp[ML_GW * ML_GH * 3];
   static uint32_t scratch[ML_SCRATCH_BYTES / 4 + 1];
   const MlScene *sc = &art.sc;
+  game = bg;
   if (bg) {
     memset(sums, 0, sizeof(sums));
     for (int gy = 0; gy < ML_GH; gy++)

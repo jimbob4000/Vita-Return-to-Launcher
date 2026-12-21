@@ -133,7 +133,14 @@ int rtlMenuLayer(int which, int y, int rows, const void *px);
  * last refusal for the working memory / a screen, 14 the screens' memory
  * at the last press (1 video, 2 main; + 4 half size, + 16 three-quarter size, + 64 working memory apart, + 8 no off-screen
  * area for highlight moves), 15 1 while the
- * screen is held, 16 the display's error for a half-size screen (0 none). */
+ * screen is held, 16 the display's error for a half-size screen (0 none).
+ * 1.3.0: 19 menus whose theme asked for a sharp background, 20 how the last
+ * came out (& 15: 1 sharp, 2 no memory, 3 not readable; >> 4 & 0xFFF: KB
+ * kept, >> 16: copied on in so many parts, 0 a few rows at a time), 21
+ * microseconds to draw it, 22 of them from the first
+ * copy onto the screen to the last, 23 reading the frame, 24 pieces of
+ * memory for it, of 17 (& 0xFF in the off-screen area, >> 8 in blocks of
+ * their own). */
 int rtlMenuInfo(int k);
 #define RTL_MENU_INFO_VER 0x0108
 

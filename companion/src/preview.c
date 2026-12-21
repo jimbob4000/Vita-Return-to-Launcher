@@ -8,6 +8,7 @@
 #include <psp2/kernel/processmgr.h>
 #include <psp2/kernel/threadmgr.h>
 #include <malloc.h>
+#include <png.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -16,6 +17,8 @@
 
 static const uint32_t *pv_row(int k, int y);
 #define ML_ROW(layer, k, y) ((void)(layer), pv_row((k), (y)))
+static int pv_sharp_row(int y, int xa, int xb, uint32_t *o);
+#define ML_SHARP_ROW(y, xa, xb, o) pv_sharp_row((y), (xa), (xb), (o))
 
 /* ---- what menu_art.c has in the plugin */
 #define ART_IN_APP
@@ -81,6 +84,7 @@ typedef struct {
   _Alignas(16) unsigned char art[ART_MEM];
   uint32_t screen[ML_W * ML_H];
   uint32_t out[PREVIEW_W * PREVIEW_H];
+  uint32_t game[PREVIEW_W * PREVIEW_H]; /* the made-up game */
   uint8_t rows[PV_ROWS_MAX];
   uint32_t off[2 * ML_H];
   uint32_t unpacked[2][ML_W];
@@ -129,25 +133,26 @@ int rtlMenuLayer(int which, int y, int rows, const void *px) {
   return -1;
 }
 
-/* A made-up game picture's row y: an evening sky with a sun, hills, water. */
-static void pv_game_row(int y, uint32_t *o) {
-  for (int x = 0; x < ML_W; x++) {
-    int h1 = 300 - abs((x + 140) % 520 - 260) / 2, h2 = 350 - abs((x + 400) % 380 - 190) / 2;
-    int dx = x - 690, dy = y - 170, r, g, b;
-    if (y >= 400) { /* water, with the sun in it */
-      int s = abs(dx) < 70 - (y - 400) / 4 && (y / 14) % 2;
-      r = s ? 255 : 40, g = s ? 190 : 80 - (y - 400) / 4, b = s ? 110 : 140 - (y - 400) / 3;
-    } else if (y >= h2) {
-      r = 30, g = 110 - (y - h2) / 3, b = 80;
-    } else if (y >= h1) {
-      r = 95, g = 60, b = 130;
-    } else if (dx * dx + dy * dy < 75 * 75) {
-      r = 255, g = 225, b = 130;
-    } else {
-      r = 60 + y * 190 / 400, g = 70 + y * 80 / 400, b = 170 - y * 50 / 400;
-    }
-    o[x] = 0xFF000000u | (uint32_t)b << 16 | (uint32_t)g << 8 | (uint32_t)r;
-  }
+/* The game's picture: the designer's evening one (docs/designer/designer.js,
+ * pass() with EVENING) at half size, each pixel twice. */
+static int pv_sharp_row(int y, int xa, int xb, uint32_t *o) {
+  for (int x = xa; x < xb; x++)
+    o[x] = pv->game[(y >> 1) * PREVIEW_W + (x >> 1)];
+  return 1;
+}
+static void pv_game(void) { /* black if it can't be read */
+  SceUID fd = sceIoOpen("app0:preview_game.png", SCE_O_RDONLY, 0);
+  int n = fd < 0 ? 0 : sceIoRead(fd, pv->screen, sizeof(pv->screen)); /* not in use yet */
+  if (fd >= 0)
+    sceIoClose(fd);
+  png_image im;
+  memset(&im, 0, sizeof(im));
+  im.version = PNG_IMAGE_VERSION;
+  int ok = n > 0 && png_image_begin_read_from_memory(&im, pv->screen, (size_t)n);
+  im.format = PNG_FORMAT_RGBA;
+  if (!ok || im.width != PREVIEW_W || im.height != PREVIEW_H || !png_image_finish_read(&im, NULL, pv->game, 0, NULL))
+    memset(pv->game, 0, sizeof(pv->game));
+  png_image_free(&im);
 }
 
 /* Draws the theme into pv->out: 1, or 0 and pv_why. */
@@ -166,7 +171,7 @@ static int pv_draw(const char *name, int lang) {
   memset(pv->sums, 0, sizeof(pv->sums));
   for (int gy = 0; gy < ML_GH; gy++)
     for (int k = 0; k < 2; k++) {
-      pv_game_row(ml_src_row(gy, k, ML_H), pv->line);
+      pv_sharp_row(ml_src_row(gy, k, ML_H), 0, ML_W, pv->line);
       ml_grid_add(pv->sums, gy, pv->line, ML_W, 0);
     }
   ml_grid_finish(pv->sums, pv->grid, pv->tmp, &pv_scene);
@@ -222,6 +227,7 @@ int preview_start(int lang, int circle) {
   pv = memalign(16, sizeof(PvMem));
   if (!pv)
     return 0;
+  pv_game();
   pv_sema = sceKernelCreateSema("rtl_preview", 0, 0, 1000, NULL);
   pv_mutex = sceKernelCreateMutex("rtl_preview", 0, 0, NULL);
   /* below the app's own thread: the list keeps moving while it draws */

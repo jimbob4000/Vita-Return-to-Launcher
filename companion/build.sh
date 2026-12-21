@@ -23,6 +23,7 @@ cp build-vita/eboot.bin "$S/eboot.bin"
 cp ../plugin/build/return-to-launcher.suprx "$S/return-to-launcher.suprx"
 cp ../hide-livearea/build/return-to-launcher-hide-livearea.skprx "$S/return-to-launcher-hide-livearea.skprx"
 cp sce_sys/icon0.png "$S/sce_sys/"
+cp preview_game.png "$S/"
 cp sce_sys/livearea/contents/* "$S/sce_sys/livearea/contents/"
 ARGS=()
 for f in ../themes/*/*; do # the example themes
@@ -37,6 +38,7 @@ rm -f ../ReturnToLauncher.vpk
 vita-pack-vpk -s sce_sys/param.sfo -b eboot.bin \
   -a return-to-launcher.suprx=return-to-launcher.suprx \
   -a return-to-launcher-hide-livearea.skprx=return-to-launcher-hide-livearea.skprx \
+  -a preview_game.png=preview_game.png \
   -a sce_sys/icon0.png=sce_sys/icon0.png \
   -a sce_sys/livearea/contents/bg.png=sce_sys/livearea/contents/bg.png \
   -a sce_sys/livearea/contents/startup.png=sce_sys/livearea/contents/startup.png \
