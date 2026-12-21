@@ -32,7 +32,7 @@ THE SOFTWARE.
 
 ## Material Symbols
 
-The app icon combines the "rocket_launch" and "settings" symbols from Google's Material Symbols (https://fonts.google.com/icons); the house in Classic Blue and the crossed circle in Classic Blue and Glass Card are changed versions of its symbols. They are licensed under the Apache License, Version 2.0: https://www.apache.org/licenses/LICENSE-2.0
+The app icon combines the "rocket_launch" and "settings" symbols from Google's Material Symbols (https://fonts.google.com/icons); the house in Classic Blue and the crossed circle in Classic Blue and Glass Card are changed versions of its symbols, also kept as SVGs in designer/icons. They are licensed under the Apache License, Version 2.0: https://www.apache.org/licenses/LICENSE-2.0
 
 ## NoLockScreen (VitaTweaks)
 

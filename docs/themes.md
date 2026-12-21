@@ -96,6 +96,8 @@ text=#FFFFFF
 | `offset_x`, `offset_y` | Moves the icon |
 | `tint` | `color`: the picture's shape in the button's icon colour. `none`: the picture's own colours (big ones with many colours may not fit; the log says so) |
 
+The example themes' icons, and a few more, are in [`designer/icons`](https://github.com/jimbob4000/Vita-Return-to-Launcher/tree/main/designer/icons) as SVGs: open one in the designer as a button's icon.
+
 | `[line.1]` to `[line.4]` | Lines or boxes |
 |---|---|
 | `x`, `y`, `width`, `height`, `color`, `opacity` | |
