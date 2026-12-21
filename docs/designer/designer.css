@@ -10,10 +10,9 @@ header { display: flex; flex-wrap: wrap; gap: 10px 24px; align-items: center; ju
   padding: 12px 20px; background: var(--panel); border-bottom: 1px solid var(--line); }
 h1 { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 header h1 img { height: 36px; width: 36px; border-radius: 8px; } /* as tall as the buttons beside it */
-header .intro { margin: 0; }
-header .opening { margin: 0; color: var(--soft); font-size: 13px; text-align: right; }
 h1 { font-size: 18px; margin: 0; font-weight: 650; }
-h1 span { font-weight: 400; color: var(--soft); font-size: 15px; }
+h1 .names { line-height: 1.2; }
+h1 small { display: block; font-weight: 400; color: var(--soft); font-size: 13px; }
 .bar { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; }
 .inline { display: inline-flex; gap: 8px; align-items: center; color: var(--soft); }
 button, select, input[type=text], input[type=number], textarea {
@@ -27,7 +26,9 @@ button.main { background: #1668c7; border-color: #1668c7; font-weight: 600; }
 body { display: flex; flex-direction: column; height: 100vh; }
 main { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 400px; grid-template-rows: minmax(0, 1fr); }
 #view { padding: 20px; overflow: auto; }
-#stage { position: relative; max-width: 960px; margin: 0 auto; line-height: 0; }
+/* the buttons' room is a border, not padding, so the marks over the canvas stay lined up with it */
+#stage { position: relative; max-width: 960px; margin: 0 auto; line-height: 0; border-bottom: 44px solid var(--bg); }
+#stage-tools { display: flex; gap: 8px; justify-content: flex-end; position: absolute; top: 100%; left: 0; right: 0; padding-top: 8px; line-height: normal; }
 #screen { width: 100%; height: auto; border-radius: 6px; background: #000; touch-action: none; cursor: default; }
 #mark { position: absolute; border: 1.5px dashed var(--accent); pointer-events: none; border-radius: 2px; }
 .help { padding-left: 18px; } .help li { margin: 2px 0; }
@@ -80,20 +81,14 @@ h3 { font-size: 14px; margin: 14px 0 4px; }
 h3:first-child { margin-top: 4px; }
 .small { padding: 4px 9px; font-size: 13px; }
 .pic { width: 36px; height: 36px; background: #555b68; border-radius: 6px; object-fit: contain; padding: 3px; }
-#stage-tools { display: none; }
 #drop { position: fixed; inset: 0; display: grid; place-items: center; background: rgba(10, 12, 16, .85); font-size: 22px; z-index: 5; pointer-events: none; }
 @media (max-width: 960px) {
   body { display: block; height: auto; }
   main { display: block; }
   #view { display: contents; } /* so the preview can stay in sight while you scroll the settings */
-  /* a border, not padding, so the marks over the canvas stay lined up with it */
   #stage { position: sticky; top: 0; z-index: 3; background: var(--bg); border: solid var(--bg); border-width: 8px 12px 44px; }
-  #stage-tools { display: flex; gap: 8px; justify-content: flex-end; position: absolute; top: 100%; left: 0; right: 0; padding-top: 6px; line-height: normal; }
   #stage-tools button { padding: 6px 14px; }
-  #undo, #redo { display: none; } /* the pair under the preview stands in for them */
   #view > p, #view > ul, #view > details, #view-bar, #health { margin: 10px 12px; }
-  header .intro, header .opening { flex-basis: 100%; }
-  header .opening { text-align: left; }
   #mark > i { width: 13px; height: 13px; margin: -7px 0 0 -7px; }
   #settings { overflow: visible; border-left: 0; border-top: 1px solid var(--line); }
 }

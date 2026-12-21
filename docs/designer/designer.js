@@ -566,7 +566,9 @@ function iconRow(n, name) {
   refreshers.push(() => { r.hidden = !num("icons|show"); });
   return r;
 }
-let standard = {};
+let standard = {}; // the icons every example theme with icons has
+const sameIcon = (a, b) => a === b || !!a && !!b && a.png.length === b.png.length && a.png.every((x, i) => x === b.png[i]);
+const ownIcons = () => Object.fromEntries(ICONS.filter(n => state.icons[n] && !sameIcon(state.icons[n], standard[n])).map(n => [n, state.icons[n]]));
 function standardIcons(all) {
   const o = { ...state.icons };
   for (const n of ICONS) if (all || !o[n]) o[n] = standard[n];
@@ -671,8 +673,13 @@ function say(t, ok) { notice = t; noticeOk = !!ok; const p = $("notice"); p.hidd
 // ---------------------------------------------------------------- undo, and the last theme kept in this browser
 const past = [], future = [];
 let now;
-const copy = () => ({ folder: state.folder, set: { ...state.set }, icons: state.icons, opened: state.opened });
+const copy = () => ({ folder: state.folder, set: { ...state.set }, icons: state.icons, opened: state.opened, base: state.base });
 const same = (a, b) => a.folder === b.folder && a.icons === b.icons && JSON.stringify(a.set) === JSON.stringify(b.set);
+function tools() {
+  $("undo").disabled = !past.length;
+  $("redo").disabled = !future.length;
+  $("reset").disabled = asBase();
+}
 function settle() { // one step for a whole drag of a slider
   clearTimeout(remember.timer);
   if (now && !same(now, state)) {
@@ -680,13 +687,11 @@ function settle() { // one step for a whole drag of a slider
     if (past.length > 200) past.shift();
     future.length = 0;
     now = copy();
-  } else if (now) now.opened = state.opened;
-  $("undo").disabled = $("undo2").disabled = !past.length;
-  $("redo").disabled = $("redo2").disabled = !future.length;
+  } else if (now) { now.opened = state.opened; now.base = state.base; }
+  tools();
   try {
-    const icons = {};
-    for (const n in state.icons) icons[n] = btoa(String.fromCharCode(...state.icons[n].png));
-    localStorage.setItem("rtl-theme", JSON.stringify({ folder: state.folder, ini: writeIni(), icons }));
+    const icons = pack(state.icons);
+    localStorage.setItem("rtl-theme", JSON.stringify({ folder: state.folder, ini: writeIni(), icons, base: keptBase() }));
   } catch { /* private window, or full: only not kept */ }
 }
 function remember() {
@@ -695,15 +700,14 @@ function remember() {
 }
 function step(from, to) {
   settle();
-  $("preset").value = ""; // no longer that theme
   if (!from.length) return;
+  say("");
   to.push(now);
   now = from.pop();
-  state = { folder: now.folder, set: { ...now.set }, icons: now.icons, opened: now.opened };
+  state = { folder: now.folder, set: { ...now.set }, icons: now.icons, opened: now.opened, base: now.base };
   refresh();
   redraw();
-  $("undo").disabled = $("undo2").disabled = !past.length;
-  $("redo").disabled = $("redo2").disabled = !future.length;
+  tools();
 }
 
 // ---------------------------------------------------------------- moving parts in the preview
@@ -1094,26 +1098,52 @@ async function open(list) {
       const r = readIni(dec.decode(ini[1]));
       state.set = r.set;
       state.opened = asOpened();
+      state.base = { preset: "", name: "the theme you opened", ini: dec.decode(ini[1]), set: { ...r.set }, icons };
       folder = dir.split("/").filter(Boolean).pop() || folder;
       if (folderOk(folder)) state.folder = folder;
       change();
       leftOut(r);
       draw();
     } else change();
-    $("preset").value = "";
   } catch (e) { say(e.message || "That file can't be opened."); }
 }
 
 // ---------------------------------------------------------------- start
-async function usePreset(n) {
+const MINE = ["|author", "|version", "|name"]; // what you typed about your theme: another theme or Reset leaves it
+function withMine(from) {
+  const o = { ...from };
+  for (const k of MINE) { delete o[k]; if (state.set[k] !== undefined) o[k] = state.set[k]; }
+  if (!o["|name"]) o["|name"] = "My theme";
+  return o;
+}
+// state.base: the theme you started from, which Reset puts back
+async function presetBase(n) {
   const t = D.themes[n - 2], icons = {};
-  if (t) for (const i in t.icons) icons[i] = await pictureOf(png(fromBase64(t.icons[i])), 128);
-  const keep = state.set || {}, folder = state.folder || "My theme"; // what you typed about your theme stays
-  state = { folder, set: readIni(t ? t.ini : n === 1 ? str(E.e_builtin_ini(1)) : "").set, icons };
-  for (const k of ["|author", "|version", "|name"]) delete state.set[k];
-  for (const k of ["|author", "|version", "|name"]) if (keep[k] !== undefined) state.set[k] = keep[k];
-  if (!state.set["|name"]) state.set["|name"] = "My theme";
+  if (t) for (const i in t.icons) { const c = await pictureOf(png(fromBase64(t.icons[i])), 128); icons[i] = sameIcon(c, standard[i]) ? standard[i] : c; }
+  return { preset: String(n), name: t ? t.name : n === 1 ? "Minimal" : "Full", set: readIni(t ? t.ini : n === 1 ? str(E.e_builtin_ini(1)) : "").set, icons };
+}
+async function usePreset(n) { // your own icons come along; hidden if the theme shows none
+  const base = await presetBase(n);
+  state = { folder: state.folder || "My theme", set: withMine(base.set), icons: { ...base.icons, ...ownIcons() }, base };
   chosen = group = null;
+}
+const pack = icons => Object.fromEntries(Object.entries(icons).map(([n, c]) => [n, btoa(String.fromCharCode(...c.png))]));
+async function unpack(kept) {
+  const o = {};
+  for (const n of ICONS) if (kept && kept[n]) o[n] = await pictureOf(png(fromBase64(kept[n])), 128);
+  return o;
+}
+const keptBase = () => state.base.preset ? { preset: state.base.preset } : { name: state.base.name, ini: state.base.ini, icons: pack(state.base.icons) };
+const design = o => JSON.stringify(Object.keys(o).filter(k => !MINE.includes(k)).sort().map(k => [k, o[k]]));
+const asBase = () => design(state.set) === design(state.base.set) && (!num("icons|show") || ICONS.every(n => sameIcon(state.icons[n], state.base.icons[n])));
+function reset() {
+  settle();
+  state.set = withMine(state.base.set);
+  if (num("icons|show")) state.icons = state.base.icons; // else hidden: yours stay for when you show them
+  chosen = group = null;
+  change();
+  settle();
+  say(`This is ${state.base.name}, as it was. Undo brings your changes back.`, true);
 }
 async function start() {
   const r = await WebAssembly.instantiate(fromBase64(D.engine), { page: { text: drawText } });
@@ -1144,7 +1174,8 @@ async function start() {
 
   const pre = $("preset");
   pre.append(new Option("Choose…", ""), new Option("Full (built in)", "0"), new Option("Minimal (built in)", "1"), ...D.themes.map((t, i) => new Option(t.name, i + 2)));
-  pre.onchange = async () => { if (pre.value === "") return; settle(); await usePreset(Number(pre.value)); change(); };
+  pre.onchange = async () => { if (pre.value === "") { pre.value = state.base.preset; return; } settle(); await usePreset(Number(pre.value)); change(); };
+  refreshers.push(() => { pre.value = state.base.preset; });
   LANG_NAMES.forEach((n, i) => $("lang").append(new Option(n, i)));
   $("lang").value = lang;
   $("lang").onchange = () => { lang = Number($("lang").value); redraw(); };
@@ -1162,8 +1193,7 @@ async function start() {
   $("needs").textContent = `Needs Return to Launcher ${FORMAT_NEEDS[FORMAT]} or newer (theme format ${FORMAT}). The preview is drawn by Return to Launcher ${D.version}'s own code.`;
   $("undo").onclick = () => step(past, future);
   $("redo").onclick = () => step(future, past);
-  $("undo2").onclick = () => step(past, future); // the same, kept in sight with the preview on phones
-  $("redo2").onclick = () => step(future, past);
+  $("reset").onclick = reset;
   addEventListener("keydown", e => {
     if (!(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== "z" || e.target.matches("input[type=text],input[type=number],textarea")) return;
     e.preventDefault();
@@ -1186,17 +1216,16 @@ async function start() {
   try { kept = JSON.parse(localStorage.getItem("rtl-theme")); } catch { /* none */ }
   try {
     if (!kept) throw 0;
-    const icons = {};
-    for (const n of ICONS) if (kept.icons[n]) icons[n] = await pictureOf(png(fromBase64(kept.icons[n])), 128);
-    state = { folder: String(kept.folder), set: readIni(String(kept.ini)).set, icons };
-    pre.value = "";
+    const b = kept.base || { name: "the theme", ini: kept.ini, icons: kept.icons }; // kept before there was a Reset
+    const base = b.preset ? await presetBase(Number(b.preset)) : { preset: "", name: String(b.name), ini: String(b.ini), set: readIni(String(b.ini)).set, icons: await unpack(b.icons) };
+    state = { folder: String(kept.folder), set: readIni(String(kept.ini)).set, icons: await unpack(kept.icons), base };
   } catch {
     await usePreset(0);
-    pre.value = "0";
   }
   now = copy();
   refresh();
   redraw();
+  tools();
 }
 start().catch(e => say("The designer can't start in this browser: " + e.message));
 })();

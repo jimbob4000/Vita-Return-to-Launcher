@@ -12,17 +12,13 @@
 </head>
 <body>
 <header>
-  <h1><img src="icon.png" alt="" width="28" height="28">PS menu theme designer <span>for <a href="https://github.com/jimbob4000/Vita-Return-to-Launcher">Return to Launcher</a></span></h1>
+  <h1><img src="icon.png" alt="" width="28" height="28"><span class="names">PS menu theme designer <small>for <a href="https://github.com/jimbob4000/Vita-Return-to-Launcher">Return to Launcher</a></small></span></h1>
   <div class="bar">
     <label class="inline">Start from <select id="preset"></select></label>
-    <button id="open" type="button" title="A theme's .zip, as Download makes it, or its theme.ini and icons together">Open a theme…</button>
+    <button id="open" type="button" title="A theme's .zip, as Download makes it, or its theme.ini and icons together. You can also drop them on the page.">Open a theme…</button>
     <input id="file" type="file" multiple accept=".zip,.ini,.png" hidden>
-    <button id="undo" type="button" disabled>Undo</button>
-    <button id="redo" type="button" disabled>Redo</button>
     <button id="save" type="button" class="main">Download</button>
   </div>
-  <p class="intro">Design the menu your PS Vita shows when you press PS in a game.</p>
-  <p class="opening">To change a theme you have, open its <b>.zip</b> (as Download makes it), or its <b>theme.ini</b> and icons together. Or drop them on the page.</p>
 </header>
 <main>
   <section id="view" aria-label="Preview">
@@ -32,7 +28,7 @@
       <div id="guide-x" hidden></div>
       <div id="guide-y" hidden></div>
       <div id="band" hidden></div>
-      <div id="stage-tools"><button id="undo2" type="button" disabled>Undo</button><button id="redo2" type="button" disabled>Redo</button></div>
+      <div id="stage-tools"><button id="undo" type="button" disabled>Undo</button><button id="redo" type="button" disabled>Redo</button><button id="reset" type="button" disabled title="Puts back the theme you started from. Your theme's name, author, folder and version stay.">Reset</button></div>
     </div>
     <div id="health" role="status" aria-live="polite">
       <p id="status"></p>
@@ -49,6 +45,8 @@
       <input id="picture" type="file" accept="image/*" hidden>
     </div>
     <ul class="note help">
+      <li><b>What it is for:</b> designing the menu your PS Vita shows when you press PS in a game.</li>
+      <li><b>Change a theme you have:</b> open its .zip (as Download makes it), or its theme.ini and icons together. Or drop them on the page.</li>
       <li><b>Move:</b> drag a part, or click it and use the arrow keys.</li>
       <li><b>Resize:</b> click a part, then drag its handles. Hold Alt to resize both sides alike.</li>
       <li><b>Move several together:</b> drag a box around them from an empty place, then drag one of them. Ctrl+A (⌘A) chooses all, Esc none.</li>
