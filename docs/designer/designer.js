@@ -164,8 +164,10 @@ function showHealth() {
   ul.replaceChildren(...(level === "ok"
     ? [el("li", { className: "plain", textContent: get("buttons|label") !== "none" ? "Text fits in all 20 languages" : "No problems found" })]
     : notes.map(([t, l]) => el("li", { className: l, textContent: t }))));
-  $("save").classList.toggle("warn", level !== "ok");
-  $("save").title = level === "ok" ? "Download the theme as a .zip" : "Download the theme as a .zip (see the notes under the preview first)";
+  for (const b of [$("save"), $("save2")]) {
+    b.classList.toggle("warn", level !== "ok");
+    b.title = level === "ok" ? "Download the theme as a .zip" : "Download the theme as a .zip (see the notes under the preview first)";
+  }
 }
 function draw() {
   const ini = writeIni(), notes = [];
@@ -345,7 +347,7 @@ const LABEL = { // what the settings are called here; the rest: their own name
 };
 const CHOICE = { "background|source": { game: "The game, blurred", color: "A colour" }, "panel|around": { none: "Anywhere", buttons: "Around the buttons" },
   "buttons|direction": { vertical: "Stacked", horizontal: "Side by side" }, "buttons|anchor": { left: "Its left edge", center: "Its middle", right: "Its right edge" },
-  "buttons|width_mode": { fixed: "Fixed", equal: "Equal, fits the widest text", fit: "Each fits its text" },
+  "buttons|width_mode": { fixed: "Fixed", equal: "Equal, fits widest text", fit: "Each fits its text" },
   "buttons|label": { always: "Always", active: "Only highlighted", none: "Never" }, "buttons|label_position": { inside: "Inside", below: "Below" },
   "icons|position": { left: "Left of text", right: "Right of text", above: "Above text" }, "icons|tint": { none: "The icon's own", color: "The theme's" } };
 const is = (id, v) => get(id) === v;
@@ -1210,7 +1212,7 @@ async function start() {
   };
   $("open").onclick = () => $("file").click();
   $("file").onchange = () => { open([...$("file").files]); $("file").value = ""; };
-  $("save").onclick = download;
+  $("save").onclick = $("save2").onclick = download; // the second: at the end of the settings on phones
   $("needs").textContent = `Needs Return to Launcher ${FORMAT_NEEDS[FORMAT]} or newer on the Vita (theme format ${FORMAT}).`;
   $("engine").textContent = `Return to Launcher ${D.version}'s own code`;
   $("undo").onclick = () => step(past, future);
