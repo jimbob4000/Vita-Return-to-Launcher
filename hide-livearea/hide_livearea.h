@@ -144,7 +144,18 @@ int rtlMenuLayer(int which, int y, int rows, const void *px);
  * -1 no menu yet, -2 not to be had, or the error), 26
  * menus closed because the Vita was going to sleep, 27 sleeps the game
  * called off and we asked for (& 0xFFFF; >> 16: that still didn't come),
- * 28 the calls for it found (3: both). */
+ * 28 the calls for it found (3: both).
+ * 1.3.1: 29 presses under the PS lock that got LiveArea instead of the menu,
+ * the last one: 30 why (IG_NO_FRAME and on, menu.c), 31 the picture's
+ * format, 32 its width | height << 16, 33 pitch, 34 microseconds since the
+ * game handed one over, 35 the call's answer; 36 menus opened on an older
+ * frame, the one the display said was shown, 37 whether it was the last one
+ * seen, 38 its age; 39 menus opened on our own screen (Adrenaline's Original
+ * filter), 40 the game's picture then, width | height << 16, 41 its age,
+ * 42 pictures put back, 43 the display's answer to the last, 44 our screen,
+ * width | height << 16, 45 its memory (0 kernel, 1 video, 2 main) | tries
+ * << 8 | 1 << 16 if the picture wasn't readable, 46 the picture's pitch,
+ * 47 its format. */
 int rtlMenuInfo(int k);
 #define RTL_MENU_INFO_VER 0x0108
 

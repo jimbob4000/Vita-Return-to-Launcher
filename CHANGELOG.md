@@ -2,6 +2,12 @@
 
 One version covers the plugin and the app; it is set in `VERSION`.
 
+## 1.3.1
+
+- **Fixed:** with Adrenaline's *Graphics Filtering* on *Original*, PS opened LiveArea instead of the PS menu, in both PSP and PS1 games. The menu now opens there on a screen of its own, with the game's picture behind it, and the game's picture comes back when you resume. With a filter on, nothing changes.
+- If the PS menu can't open and LiveArea shows instead, the log says why.
+- Update both plugins (**Update plugin** in the app does), then restart.
+
 ## 1.3.0
 
 - **PS menu themes:** a theme is a folder in `ux0:data/ReturnToLauncher/themes` with a `theme.ini` and, if it likes, icons for the buttons. It sets the background, a panel behind the menu, lines, the heading, the game's icon, the buttons (place, size, stacking, corners, and how they look highlighted or not), their icons and text, and the button hints. Choose one in the app (Cross on **PS menu in games** opens a list with a picture of each) or with `ps_menu_theme=<folder>`. It is read each time a game starts: no restart to try a change.

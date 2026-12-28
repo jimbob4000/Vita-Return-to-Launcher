@@ -1036,6 +1036,42 @@ static void menu_step(void) {
     log_line("PS menu: Adrenaline's LiveArea request held, then %s", how[w >= 1 && w <= 4 ? w : 0]);
     an_seen = an;
   }
+  int nf = hide.ver >= RTL_MENU_THEME_VER ? rtlMenuInfo(29) : 0; /* presses that got LiveArea: no frame to draw on */
+  static int nf_seen;
+  if (nf > nf_seen) {
+    static const char *const why[] = {"?", "the last frame isn't the game's", "the game's last frame is too old",
+                                      "the game couldn't be paused", "a frame the menu can't draw on", "no memory",
+                                      "the frame shown isn't the game's", "the game's picture couldn't be put back later",
+                                      "our own screen wasn't shown"};
+    int w = rtlMenuInfo(30), z = rtlMenuInfo(32);
+    log_line("PS menu: couldn't open, LiveArea instead: %s (frame %d x %d, pitch %d, format 0x%08X, %d ms old, answer 0x%08X)",
+             why[w >= 1 && w <= 8 ? w : 0], z & 0xFFFF, z >> 16 & 0xFFFF, rtlMenuInfo(33), (unsigned)rtlMenuInfo(31),
+             rtlMenuInfo(34) / 1000, (unsigned)rtlMenuInfo(35));
+    nf_seen = nf;
+  }
+  int fs = hide.ver >= RTL_MENU_THEME_VER ? rtlMenuInfo(36) : 0; /* menus opened on a frame the display was asked for */
+  static int fs_seen;
+  if (fs > fs_seen) {
+    log_line("PS menu: opened on the frame shown (%s one last seen, %d ms old)", rtlMenuInfo(37) ? "the" : "not the",
+             rtlMenuInfo(38) / 1000);
+    fs_seen = fs;
+  }
+  int on = hide.ver >= RTL_MENU_THEME_VER ? rtlMenuInfo(39) : 0, ob = on > 0 ? rtlMenuInfo(42) : 0; /* menus on our own screen */
+  static int on_seen, ob_seen;
+  if (on > on_seen) {
+    int z = rtlMenuInfo(40);
+    int o = rtlMenuInfo(44), m = rtlMenuInfo(45);
+    log_line("PS menu: opened on its own screen (%d x %d, %s memory, try %d; the game's picture %d x %d, pitch %d, "
+             "format 0x%08X%s, handed over %d ms before)",
+             o & 0xFFFF, o >> 16 & 0xFFFF, (m & 0xFF) == 1 ? "video" : (m & 0xFF) == 2 ? "main" : "kernel", m >> 8 & 0xFF,
+             z & 0xFFFF, z >> 16 & 0xFFFF, rtlMenuInfo(46), (unsigned)rtlMenuInfo(47),
+             m >> 16 & 1 ? ", not readable: black" : "", rtlMenuInfo(41) / 1000);
+    on_seen = on;
+  }
+  if (ob > ob_seen) {
+    log_line("PS menu: the game's picture put back -> 0x%08X", (unsigned)rtlMenuInfo(43));
+    ob_seen = ob;
+  }
   int sn = hide.ver >= RTL_MENU_THEME_VER ? rtlMenuInfo(19) : 0; /* menus with a sharp background asked for */
   static int sn_seen;
   if (sn > sn_seen) {

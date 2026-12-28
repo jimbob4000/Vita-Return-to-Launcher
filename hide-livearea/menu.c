@@ -238,10 +238,45 @@ static int menu_is_game(SceUID pid) {
   return pid && ((p && pid == p) || (g > 0 && pid == g));
 }
 
+/* ---- Our own screen in the game's place (1.3.1): Adrenaline with its
+ * Graphics Filtering on Original. The PSP side redraws the one picture on
+ * the screen itself, also while the game's process is paused, so a menu
+ * drawn on it was gone at once (1.3.1-dev2); a PS1 game's picture is its own
+ * size (317 x 255 seen). So a screen of ours, with a copy of the picture,
+ * takes its place before the pause, and the menu goes on that: full size
+ * (2 MB, from the memory games share; the kernel's own has little more in
+ * all), else half size.
+ * Layers are per process: the game's own thread, held in rtl_name2_c, makes
+ * the display calls, with ksceDisplaySetFrameBuf. The internal call our
+ * hook is on, repeated from there, answered 0 and changed nothing (dev4). */
+static uint32_t *volatile os_fb;
+static SceUID os_uid = -1;
+static SceUID os_pid; /* the game it was for */
+static SceSize os_area;
+static int os_w, os_h, os_pitch;
+static volatile int os_req, os_res; /* 1: show it, please; 2: being done; 0: done, os_res the answer */
+static volatile int os_on;          /* shown: the game's picture is still to be put back */
+static volatile SceUInt64 os_t;     /* put back then */
+static SceDisplayFrameBuf os_game;  /* the game's picture */
+/* What is put back: that picture or, for a PS1 game's, the last plain 480 x
+ * 272 one the game's process handed over. The display refuses the PS1 one
+ * from us (16-bit: 0x80290003), and Sony's emulator shows it itself, as it
+ * does after LiveArea (1.3.1-dev6). Not on a stack: the display may read it
+ * later. */
+static SceDisplayFrameBuf os_ret;
+#define OS_FMT_15 0x50000000 /* a1b5g5r5 */
+static volatile int mi_os_n, mi_os_wh, mi_os_age, mi_os_back_n, mi_os_back, mi_os_kind, mi_os_tries, mi_os_plain;
+static int os_in(const void *p) {
+  uintptr_t a = (uintptr_t)p, b = (uintptr_t)os_fb;
+  return b && a >= b && a < b + os_area;
+}
+
 /* From the display hook, every frame: 1 = handled (result in *ret). */
 /* 1: the frame SceShell asked for is replaced by *out (NULL empties its layer) */
 static int menu_frame(int head, int index, const SceDisplayFrameBuf *p, const SceDisplayFrameBuf **out) {
   SceUID pid = ksceKernelGetProcessId();
+  if (index == APP_LAYER && p && os_fb && p->base == (void *)os_fb)
+    return 0; /* our own screen in the game's place (os_serve) */
   if (index == APP_LAYER && p && pid != shell_pid) {
     app_base = p->base;
     app_pitch = (int)p->pitch;
@@ -909,7 +944,25 @@ static int (*ig_resume)(SceUID);
 static int (*ig_copy_to)(SceUID, void *, const void *, SceSize); /* ksceKernelCopyToUserProc */
 static int (*ig_rtc)(SceUInt64 *);         /* ksceRtcGetCurrentTick */
 static int (*ig_ask_sleep)(void);          /* kscePowerRequestSuspend */
+static int (*ig_shown)(SceUID, int, int, SceDisplayFrameBufInfo *); /* ksceDisplayGetProcFrameBufInternal */
 static SceUID ig_pid; /* the paused game */
+/* the two copies below also take our own screen's addresses */
+static int (*os_copy_from)(SceUID, void *, const void *, SceSize);
+static int (*os_copy_to)(SceUID, void *, const void *, SceSize);
+static int os_from(SceUID pid, void *d, const void *s, SceSize n) {
+  if (!os_in(s))
+    return os_copy_from(pid, d, s, n);
+  memcpy(d, s, n);
+  return 0;
+}
+static int os_to(SceUID pid, void *d, const void *s, SceSize n) {
+  if (!os_in(d))
+    return os_copy_to(pid, d, s, n);
+  memcpy(d, s, n);
+  menu_flush(d, n);
+  return 0;
+}
+static int (*os_set)(const SceDisplayFrameBuf *, int); /* ksceDisplaySetFrameBuf */
 static void ig_lookup(void) {
   uintptr_t f = 0;
   if (!ig_suspend && (module_get_export_func(KERNEL_PID, "SceProcessmgr", 0xEB1F8EF7, 0x93B8E785, &f) >= 0 ||
@@ -921,7 +974,7 @@ static void ig_lookup(void) {
     ig_resume = (int (*)(SceUID))f;
   f = 0;
   if (!ig_copy_to && module_get_export_func(KERNEL_PID, "SceSysmem", 0x6F25E18A, 0x6B825479, &f) >= 0)
-    ig_copy_to = (int (*)(SceUID, void *, const void *, SceSize))f;
+    os_copy_to = (int (*)(SceUID, void *, const void *, SceSize))f, ig_copy_to = os_to; /* os_to calls it */
   f = 0;
   if (!tp_get && module_get_export_func(KERNEL_PID, "SceTouch", 0xA4A7DAFC, 0x174D0333, &f) >= 0 && f)
     tp_get = (int (*)(SceUInt32, SceUInt32 *))f;
@@ -937,6 +990,12 @@ static void ig_lookup(void) {
   f = 0;
   if (!ig_ask_sleep && module_get_export_func(KERNEL_PID, "ScePower", 0x1590166F, 0xAC32C9CC, &f) >= 0 && f)
     ig_ask_sleep = (int (*)(void))f;
+  f = 0;
+  if (!ig_shown && module_get_export_func(KERNEL_PID, "SceDisplay", 0x9FED47AC, 0x3BC165EF, &f) >= 0 && f)
+    ig_shown = (int (*)(SceUID, int, int, SceDisplayFrameBufInfo *))f;
+  f = 0;
+  if (!os_set && module_get_export_func(KERNEL_PID, "SceDisplay", 0x9FED47AC, 0x289D82FE, &f) >= 0 && f)
+    os_set = (int (*)(const SceDisplayFrameBuf *, int))f;
   f = 0;
   if (!ig_emul && module_get_export_func(KERNEL_PID, "SceCtrl", 0x7823A5D1, 0x1E750326, &f) >= 0)
     ig_emul = (int (*)(unsigned int, unsigned char, unsigned int, unsigned int, unsigned int))f;
@@ -1505,26 +1564,324 @@ static void ig_menu_up(void) {
 }
 /* PS locked (0x010E): at a short press, pause the game and draw the menu on
  * the frame it shows now. No game frame to draw on (still loading, or a size
- * we can't draw): LiveArea, as without the menu. */
+ * we can't draw): LiveArea, as without the menu.
+ * Adrenaline with its Graphics Filtering on Original: Sony's emulator shows
+ * the picture itself and hands frames over rarely (measured: 0.35 to 25 s
+ * apart), so the last one we saw is old and may not be the one shown. The
+ * display is asked which one is. */
+/* for the plugin's log: presses with the lock that got LiveArea for want of a
+ * frame to draw on; the last one: why, and the game's frame then */
+enum { IG_NO_FRAME = 1, IG_OLD_FRAME, IG_NOT_PAUSED, IG_FRAME_KIND, IG_NO_MEMORY, IG_NOT_SHOWN, IG_NO_WAY_BACK, IG_NO_SCREEN };
+static volatile int mi_nf_n, mi_nf_why, mi_nf_fmt, mi_nf_w, mi_nf_h, mi_nf_pitch, mi_nf_age, mi_nf_paused;
+static volatile int mi_shown_n, mi_shown_same, mi_shown_age, mi_shown_r; /* menus opened on a frame asked for */
+/* the app layer's frame on the screen now */
+static int os_ask(SceDisplayFrameBufInfo *fi) {
+  memset(fi, 0, sizeof(*fi));
+  fi->size = sizeof(*fi);
+  fi->framebuf.size = sizeof(fi->framebuf);
+  return ig_shown ? ig_shown(-1, 0, APP_LAYER, fi) : -1;
+}
+/* ... the paused game's, into app_*: 1 = found */
+static int ig_frame_shown(void) {
+  SceDisplayFrameBufInfo fi;
+  int r = os_ask(&fi);
+  mi_shown_r = r < 0 ? r : (int)fi.pid;
+  if (r < 0 || !menu_is_game(fi.pid) || !fi.framebuf.base)
+    return 0;
+  mi_shown_same = app_base == fi.framebuf.base;
+  app_base = fi.framebuf.base;
+  app_pitch = (int)fi.framebuf.pitch;
+  app_fmt = (int)fi.framebuf.pixelformat;
+  app_w = (int)fi.framebuf.width;
+  app_h = (int)fi.framebuf.height;
+  return 1;
+}
+static int os_ours(void) {
+  SceDisplayFrameBufInfo fi;
+  return os_ask(&fi) >= 0 && fi.framebuf.base == (void *)os_fb;
+}
+/* in the game's held thread: our screen on, when asked */
+static void os_serve(void) {
+  static SceDisplayFrameBuf fb;
+  if (os_req != 1)
+    return;
+  os_req = 2;
+  mi_os_back = 0;
+  memset(&fb, 0, sizeof(fb));
+  fb.size = sizeof(fb);
+  fb.base = os_fb;
+  fb.pitch = (unsigned)os_pitch;
+  fb.pixelformat = SCE_DISPLAY_PIXELFORMAT_A8B8G8R8;
+  fb.width = (unsigned)os_w;
+  fb.height = (unsigned)os_h;
+  int r = os_set(&fb, SCE_DISPLAY_SETBUF_NEXTFRAME);
+  if (r >= 0)
+    os_on = 1;
+  os_res = r;
+  os_req = 0;
+}
+/* ... and the game's picture back, before its call carries on */
+static void os_back(void) {
+  if (!os_on)
+    return;
+  mi_os_back = os_set(&os_ret, SCE_DISPLAY_SETBUF_NEXTFRAME);
+  app_base = os_ret.base;
+  app_pitch = (int)os_ret.pitch;
+  app_fmt = (int)os_ret.pixelformat;
+  app_w = (int)os_ret.width;
+  app_h = (int)os_ret.height;
+  mi_os_back_n++;
+  os_t = now_us();
+  os_on = 0;
+}
+static void os_drop(void) {
+  os_fb = NULL;
+  if (os_uid >= 0)
+    ksceKernelFreeMemBlock(os_uid);
+  os_uid = -1;
+}
+/* every poll: the screen's memory back, once it is off for sure */
+static void os_tidy(void) {
+  static SceUInt64 gone;
+  if (!os_fb)
+    return;
+  if (menu_is_game(os_pid))
+    gone = 0;
+  else if (!gone)
+    gone = now_us();
+  if (gone ? now_us() - gone < 2 * 1000 * 1000 /* the game ended: its thread too */
+           : ig_state || ig_adr_waiting || os_on || mi_os_back < 0 || now_us() - os_t < 200 * 1000)
+    return;
+  if (gone) {
+    os_on = os_req = 0;
+    mi_os_back = 0;
+    if (!menu_pid)
+      ig_adr_waiting = 0;
+  }
+  gone = 0;
+  os_drop();
+}
+static int os_get(int half) {
+  SceUID u;
+  if (half) {
+    SceKernelAllocMemBlockKernelOpt opt;
+    memset(&opt, 0, sizeof(opt));
+    opt.size = sizeof(opt);
+    opt.attr = SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_PHYCONT | SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_ALIGNMENT;
+    opt.alignment = 0x1000;
+    u = ksceKernelAllocMemBlock("rtl_ps_screen", SCE_KERNEL_MEMBLOCK_TYPE_KERNEL_ROOT_RW, MENU_HALF_AREA, &opt);
+    mi_os_kind = 0;
+  } else {
+    int was = mi_fb_kind;
+    mi_fb_kind = 0;
+    u = menu_fb_alloc("rtl_ps_screen", MENU_FB_AREA, 0);
+    mi_os_kind = mi_fb_kind & 3;
+    mi_fb_kind = was;
+  }
+  void *b = NULL;
+  if (u < 0)
+    return u;
+  int r = ksceKernelGetMemBlockBase(u, &b);
+  if (r < 0) {
+    ksceKernelFreeMemBlock(u);
+    return r;
+  }
+  os_w = half ? ML_W / 2 : ML_W;
+  os_h = half ? MENU_HH : ML_H;
+  os_pitch = half ? MENU_HP : ML_W;
+  os_area = half ? MENU_HALF_AREA : MENU_FB_AREA;
+  os_t = now_us();
+  os_uid = u;
+  os_pid = ig_pid;
+  os_fb = b;
+  return 0;
+}
+/* the game's picture onto our screen, stretched to it, or a PS1 game's to
+ * 4:3 in the middle, as the emulator shows it by default; put together in
+ * the working memory (video memory is slow to read) */
+static int os_copy(SceUID pid) {
+  int w = (int)os_game.width, h = (int)os_game.height, last = -1;
+  int W = w == ML_W / 2 && h == ML_H / 2 ? os_w : (os_h * 4 / 3) & ~1, side = (os_w - W) / 2;
+  int bpp = os_game.pixelformat == SCE_DISPLAY_PIXELFORMAT_A8B8G8R8 ? 4 : (unsigned)os_game.pixelformat == OS_FMT_15 ? 2 : 0;
+  if (!bpp || w < 16 || h < 16 || w > 1024 || h > 1088 || (int)os_game.pitch < w)
+    return -1;
+  uint32_t *d = (uint32_t *)(gf_mem + MO_STRIP);
+  for (int y = 0; y < os_h; y++) {
+    int sy = y * h / os_h;
+    if (sy != last) {
+      int r = os_copy_from(pid, d, (const char *)os_game.base + (SceSize)sy * os_game.pitch * bpp, (SceSize)(w * bpp));
+      if (r < 0)
+        return r;
+      if (bpp == 2)
+        for (int x = w - 1; x >= 0; x--) { /* in place, from the right */
+          uint16_t v;
+          memcpy(&v, (char *)d + x * 2, 2);
+          uint32_t c = (v & 0x1F) | (uint32_t)(v >> 5 & 0x1F) << 8 | (uint32_t)(v >> 10 & 0x1F) << 16;
+          d[x] = 0xFF000000 | c << 3 | (c >> 2 & 0x070707);
+        }
+      if (w < W)
+        for (int x = W - 1; x > 0; x--)
+          d[x] = d[x * w / W];
+      else if (w > W)
+        for (int x = 1; x < W; x++)
+          d[x] = d[x * w / W];
+      last = sy;
+    }
+    uint32_t *o = os_fb + y * os_pitch;
+    for (int x = 0; x < side; x++)
+      o[x] = o[side + W + x] = 0xFF000000;
+    memcpy(o + side, d, (SceSize)W * 4);
+  }
+  menu_flush(os_fb, os_area);
+  return 0;
+}
+/* ... or, a picture we can't read, black behind the menu */
+static void os_paint(SceUID pid) {
+  mi_os_plain = os_copy(pid) < 0;
+  if (!mi_os_plain)
+    return;
+  for (SceSize i = 0; i < os_area / 4; i++)
+    os_fb[i] = 0xFF000000;
+  menu_flush(os_fb, os_area);
+}
+/* Our screen on and the game paused: 0, or why not. The game may draw once
+ * more before the pause: shown again. */
+static int os_hold(SceUID pid, int *ans) {
+  for (int k = 1; k <= 3; k++) {
+    mi_os_tries = k;
+    os_res = -1;
+    os_req = 1;
+    for (int i = 0; os_req && (i < 50 || os_req == 2) && menu_pid; i++)
+      ksceKernelDelayThread(2 * 1000);
+    os_req = 0; /* not taken: the held call is gone */
+    *ans = os_res;
+    if (os_res < 0)
+      return IG_NO_SCREEN;
+    int rs = ig_suspend ? ig_suspend(pid, 0x1C) : -1;
+    if (rs < 0) {
+      *ans = rs;
+      return IG_NOT_PAUSED;
+    }
+    ksceKernelDelayThread(40 * 1000); /* on the screen from the next refresh */
+    if (os_ours())
+      return 0;
+    if (ig_resume)
+      ig_resume(pid);
+  }
+  return IG_NO_SCREEN;
+}
+/* the menu on our own screen: 1 = open, 0 = not needed (the game's frame
+ * will do), -1 = not to be had (*why, *ans) */
+static int os_start(SceUID pid, int age, int *why, int *ans) {
+  SceDisplayFrameBufInfo fi;
+  if (os_ask(&fi) < 0 || !menu_is_game(fi.pid) || !fi.framebuf.base ||
+      (fi.framebuf.width == ML_W && fi.framebuf.height == ML_H))
+    return 0;
+  ig_pid = pid;
+  ig_mute_pid = pid;
+  gf_bg = -1;
+  if (os_on || mi_os_back < 0) { /* the last one never went */
+    *why = IG_NO_SCREEN;
+    return -1;
+  }
+  os_game = fi.framebuf;
+  os_game.size = sizeof(os_game);
+  os_ret = os_game;
+  int w = (int)os_game.width, h = (int)os_game.height;
+  if (w != ML_W / 2 || h != ML_H / 2 || os_game.pixelformat != SCE_DISPLAY_PIXELFORMAT_A8B8G8R8) {
+    *why = IG_NO_WAY_BACK;
+    if (app_w != ML_W / 2 || app_h != ML_H / 2 || app_fmt != SCE_DISPLAY_PIXELFORMAT_A8B8G8R8 || !app_base ||
+        os_in((const void *)app_base))
+      return -1;
+    os_ret.base = (void *)app_base;
+    os_ret.pitch = (unsigned)app_pitch;
+    os_ret.pixelformat = SCE_DISPLAY_PIXELFORMAT_A8B8G8R8;
+    os_ret.width = ML_W / 2;
+    os_ret.height = ML_H / 2;
+  }
+  *why = IG_FRAME_KIND;
+  if (!os_set || !os_copy_from)
+    return -1;
+  *why = IG_NO_MEMORY;
+  if (!gf_mem && !gf_alloc())
+    return -1;
+  if (!os_fb && os_get(0) < 0 && (*ans = os_get(1)) < 0) {
+    gf_free();
+    return -1;
+  }
+  os_paint(pid);
+  *why = os_hold(pid, ans);
+  if (*why == IG_NO_SCREEN && *ans < 0 && !os_on && os_w == ML_W) { /* full size refused */
+    os_drop();
+    if (os_get(1) >= 0) {
+      os_paint(pid);
+      *why = os_hold(pid, ans);
+    }
+  }
+  if (!*why) {
+    app_base = os_fb;
+    app_pitch = os_pitch;
+    app_fmt = SCE_DISPLAY_PIXELFORMAT_A8B8G8R8;
+    app_w = os_w;
+    app_h = os_h;
+    int r = gf_open((char *)os_fb, os_pitch);
+    if (r >= 0) {
+      mi_os_wh = w | h << 16;
+      mi_os_age = age;
+      mi_os_n++;
+      ig_menu_up();
+      return 1;
+    }
+    *why = r == -2 ? IG_NO_MEMORY : IG_FRAME_KIND;
+    if (ig_resume)
+      ig_resume(pid);
+  }
+  gf_free();
+  return -1;
+}
 static void ig_direct_start(void) {
   ig_lookup();
   SceUID pid = app_last_pid;
   ig_psl_down = 0;
   ig_direct = 1;
-  if (menu_pid && menu_is_game(pid) && now_us() - app_last_t <= 200 * 1000) {
+  SceUInt64 age = now_us() - app_last_t;
+  int why = !menu_pid || !menu_is_game(pid) ? IG_NO_FRAME : IG_OLD_FRAME, paused = 0;
+  int old = age > 200 * 1000, own = 0;
+  if (ig_adr_waiting && menu_pid && menu_is_game(pid)) {
+    own = os_start(pid, age > 0x7FFFFFFF ? 0x7FFFFFFF : (int)age, &why, &paused);
+    if (own > 0)
+      return;
+  }
+  if (!own && menu_pid && menu_is_game(pid) && (!old || ig_is_adr(pid))) {
     ig_pid = pid;
     ig_mute_pid = pid;
     gf_bg = -1;
     int rs = ig_suspend ? ig_suspend(pid, 0x1C) : -1;
     ksceKernelDelayThread(20 * 1000); /* its last frame handed over is the one shown */
-    if (rs >= 0 && gf_open((char *)app_base, app_pitch) >= 0) {
+    int found = rs >= 0 && (!old || ig_frame_shown());
+    int r = found ? gf_open((char *)app_base, app_pitch) : 0;
+    if (found && r >= 0) {
+      if (old) {
+        mi_shown_age = age > 0x7FFFFFFF ? 0x7FFFFFFF : (int)age;
+        mi_shown_n++;
+      }
       ig_menu_up();
       return;
     }
+    why = rs < 0 ? IG_NOT_PAUSED : !found ? IG_NOT_SHOWN : r == -2 ? IG_NO_MEMORY : IG_FRAME_KIND;
+    paused = rs >= 0 && !found ? mi_shown_r : rs;
     gf_free();
     if (rs >= 0 && ig_resume)
       ig_resume(pid);
   }
+  mi_nf_why = why;
+  mi_nf_fmt = own ? (int)os_game.pixelformat : app_fmt; /* the picture on the screen, not the last one seen */
+  mi_nf_w = own ? (int)os_game.width : app_w;
+  mi_nf_h = own ? (int)os_game.height : app_h;
+  mi_nf_pitch = own ? (int)os_game.pitch : app_pitch;
+  mi_nf_age = age > 0x7FFFFFFF ? 0x7FFFFFFF : (int)age;
+  mi_nf_paused = paused;
+  mi_nf_n++;
   ig_pid = 0; /* nothing paused */
   ig_state = 6;
 }
@@ -1814,6 +2171,7 @@ static void menu_sleep_step(void) {
 
 /* From the ps thread, every 20 ms. */
 static void menu_poll(void) {
+  os_tidy();
   menu_stick_mode(ig_state == 2 || menu_on);
   menu_sleep_step();
   static int prev;
@@ -2019,7 +2377,7 @@ static void menu_install(void) {
   menu_builtin();
   uintptr_t f = 0;
   if (module_get_export_func(KERNEL_PID, "SceSysmem", 0x6F25E18A, 0x605275F8, &f) >= 0 && f)
-    menu_copy_proc = (int (*)(SceUID, void *, const void *, SceSize))f;
+    os_copy_from = (int (*)(SceUID, void *, const void *, SceSize))f, menu_copy_proc = os_from;
   f = 0;
   if (module_get_export_func(KERNEL_PID, "SceTouch", 0xA4A7DAFC, 0xBAD1960B, &f) >= 0 && f)
     menu_touch_peek = (int (*)(SceUInt32, void *, SceUInt32))f;
@@ -2219,6 +2577,25 @@ int rtlMenuInfo(int k) {
     case 26: r = mi_sleeps; break;
     case 27: r = (mi_sleep_asked & 0xFFFF) | mi_sleep_failed << 16; break;
     case 28: r = (ig_rtc ? 1 : 0) | (ig_ask_sleep ? 2 : 0); break;
+    case 29: r = mi_nf_n; break;
+    case 30: r = mi_nf_why; break;
+    case 31: r = mi_nf_fmt; break;
+    case 32: r = mi_nf_w | mi_nf_h << 16; break;
+    case 33: r = mi_nf_pitch; break;
+    case 34: r = mi_nf_age; break;
+    case 35: r = mi_nf_paused; break;
+    case 36: r = mi_shown_n; break;
+    case 37: r = mi_shown_same; break;
+    case 38: r = mi_shown_age; break;
+    case 39: r = mi_os_n; break;
+    case 40: r = mi_os_wh; break;
+    case 41: r = mi_os_age; break;
+    case 42: r = mi_os_back_n; break;
+    case 43: r = mi_os_back; break;
+    case 44: r = os_w | os_h << 16; break;
+    case 45: r = mi_os_kind | mi_os_tries << 8 | mi_os_plain << 16; break;
+    case 46: r = (int)os_game.pitch; break;
+    case 47: r = (int)os_game.pixelformat; break;
     default:
       break;
     }

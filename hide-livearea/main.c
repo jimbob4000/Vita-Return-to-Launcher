@@ -435,6 +435,7 @@ int rtl_name2_c(void) {
   ig_adr_waiting = 1;
   int r = 1;
   for (;;) {
+    os_serve();
     int a = ig_adr_ans;
     if (a) {
       r = a == 1;
@@ -448,6 +449,7 @@ int rtl_name2_c(void) {
       break;
     ksceKernelDelayThread(10 * 1000);
   }
+  os_back();
   ig_adr_last = r ? (ig_adr_ans == 1 ? 1 : 3) : (ig_adr_ans == 2 ? 2 : 4);
   ig_adr_n++;
   ig_adr_waiting = 0;
